@@ -150,6 +150,47 @@ func TestNodeSetAppVersion(t *testing.T) {
 	assert.Equal(t, n.nodeInfo.(p2p.DefaultNodeInfo).ProtocolVersion.App, appVersion)
 }
 
+func TestNodeReleasesGenesisAppState(t *testing.T) {
+	config := test.ResetTestRoot("node_genesis_app_state_test")
+	defer os.RemoveAll(config.RootDir)
+
+	nodeKey, err := p2p.LoadOrGenNodeKey(config.NodeKeyFile())
+	require.NoError(t, err)
+
+	genDoc, err := types.GenesisDocFromFile(config.GenesisFile())
+	require.NoError(t, err)
+	appState := []byte(`{"key":"value"}`)
+	genDoc.AppState = appState
+
+	var stateDB dbm.DB
+	dbProvider := func(ctx *cfg.DBContext) (dbm.DB, error) {
+		db, err := cfg.DefaultDBProvider(ctx)
+		if ctx.ID == "state" {
+			stateDB = db
+		}
+		return db, err
+	}
+
+	n, err := NewNode(config,
+		privval.LoadOrGenFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile()),
+		nodeKey,
+		proxy.DefaultClientCreator(config.ProxyApp, config.ABCI, config.DBDir()),
+		func() (*types.GenesisDoc, error) { return genDoc, nil },
+		dbProvider,
+		DefaultMetricsProvider(config.Instrumentation),
+		log.TestingLogger(),
+	)
+	require.NoError(t, err)
+
+	// the node drops it, the caller's doc and the stored doc keep it
+	assert.Empty(t, n.GenesisDoc().AppState)
+	assert.Equal(t, genDoc.ChainID, n.GenesisDoc().ChainID)
+	assert.JSONEq(t, string(appState), string(genDoc.AppState))
+	stored, err := loadGenesisDoc(stateDB)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(appState), string(stored.AppState))
+}
+
 func TestPprofServer(t *testing.T) {
 	config := test.ResetTestRoot("node_pprof_test")
 	defer os.RemoveAll(config.RootDir)
