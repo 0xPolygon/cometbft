@@ -578,3 +578,48 @@ func setDiff(bigger [][]byte, smaller [][]byte) [][]byte {
 	}
 	return diff
 }
+
+// compactRecorder records the ranges compacted on the wrapped DB.
+type compactRecorder struct {
+	db.DB
+	ranges [][2][]byte
+}
+
+func (r *compactRecorder) Compact(start, end []byte) error {
+	r.ranges = append(r.ranges, [2][]byte{start, end})
+	return r.DB.Compact(start, end)
+}
+
+func TestBlockerIndexerPruneCompactsOnlyItsPrefix(t *testing.T) {
+	prefix := []byte("block_events")
+	for _, scoped := range []bool{true, false} {
+		t.Run(fmt.Sprintf("scoped=%v", scoped), func(t *testing.T) {
+			parent := &compactRecorder{DB: db.NewMemDB()}
+			opts := []blockidxkv.BlockIndexerOption{blockidxkv.WithCompaction(true, 1)}
+			if scoped {
+				opts = append(opts, blockidxkv.WithCompactionPrefix(parent, prefix))
+			}
+			indexer := blockidxkv.New(db.NewPrefixDB(parent, prefix), opts...)
+			for h := int64(1); h <= 3; h++ {
+				require.NoError(t, indexer.Index(getEventsForTesting(h)))
+			}
+			_, _, err := indexer.Prune(3)
+			require.NoError(t, err)
+
+			require.Len(t, parent.ranges, 256)
+			outside := 0
+			for _, r := range parent.ranges {
+				if bytes.Compare(r[0], prefix) < 0 || r[1] == nil || bytes.Compare(r[1], []byte("block_eventt")) > 0 {
+					outside++
+				}
+			}
+			if scoped {
+				require.Zero(t, outside)
+				require.Equal(t, prefix, parent.ranges[0][0])
+				require.Equal(t, []byte("block_eventt"), parent.ranges[255][1])
+			} else {
+				require.NotZero(t, outside, "an unscoped index compacts the whole parent keyspace")
+			}
+		})
+	}
+}
