@@ -175,28 +175,50 @@ func TestSwitchWaitToRedial(t *testing.T) {
 		}
 	})
 
+	persist := func(t *testing.T, id ID) {
+		t.Helper()
+		require.NoError(t, sw.AddPersistentPeers([]string{IDAddressString(id, "127.0.0.1:26656")}))
+	}
+
 	t.Run("waits for the delay plus jitter", func(t *testing.T) {
+		id := PubKeyToID(ed25519.GenPrivKey().PubKey())
+		persist(t, id)
 		sw.rng.Seed(seedForSlowJitter())
 		start := time.Now()
-		sw.waitToRedial(&NetAddress{ID: "absent"}, 10*time.Millisecond)
+		require.True(t, sw.waitToRedial(&NetAddress{ID: id}, 10*time.Millisecond))
 		require.GreaterOrEqual(t, time.Since(start), 2*time.Second, "the jitter is at least 2s with this seed")
 	})
 
 	t.Run("ends early when the peer connects", func(t *testing.T) {
 		mp := newMockPeer(net.IP{127, 0, 0, 9})
-		done := make(chan struct{})
-		go func() {
-			sw.waitToRedial(&NetAddress{ID: mp.ID()}, time.Minute)
-			close(done)
-		}()
+		persist(t, mp.ID())
+		done := make(chan bool, 1)
+		go func() { done <- sw.waitToRedial(&NetAddress{ID: mp.ID()}, time.Minute) }()
 
 		require.NoError(t, sw.peers.Add(mp))
 		defer sw.peers.Remove(mp)
 
 		select {
-		case <-done:
+		case ok := <-done:
+			require.True(t, ok)
 		case <-time.After(3 * shortLivedPollInterval):
 			t.Fatal("wait did not end after the peer connected")
+		}
+	})
+
+	t.Run("gives up when the peer is no longer persistent", func(t *testing.T) {
+		id := PubKeyToID(ed25519.GenPrivKey().PubKey())
+		persist(t, id)
+		done := make(chan bool, 1)
+		go func() { done <- sw.waitToRedial(&NetAddress{ID: id}, time.Minute) }()
+
+		require.NoError(t, sw.AddPersistentPeers(nil))
+
+		select {
+		case ok := <-done:
+			require.False(t, ok)
+		case <-time.After(3 * shortLivedPollInterval):
+			t.Fatal("wait did not end after the peer was dropped from persistent peers")
 		}
 	})
 }
@@ -205,16 +227,47 @@ func TestSwitchWaitToRedialEndsOnStop(t *testing.T) {
 	sw := MakeSwitch(cfg, 1, initSwitchFunc)
 	require.NoError(t, sw.Start())
 
-	done := make(chan struct{})
-	go func() {
-		sw.waitToRedial(&NetAddress{ID: "absent"}, time.Minute)
-		close(done)
-	}()
+	id := PubKeyToID(ed25519.GenPrivKey().PubKey())
+	require.NoError(t, sw.AddPersistentPeers([]string{IDAddressString(id, "127.0.0.1:26656")}))
+	done := make(chan bool, 1)
+	go func() { done <- sw.waitToRedial(&NetAddress{ID: id}, time.Minute) }()
 	require.NoError(t, sw.Stop())
 
 	select {
-	case <-done:
+	case ok := <-done:
+		require.False(t, ok)
 	case <-time.After(5 * time.Second):
 		t.Fatal("wait did not end when the switch stopped")
 	}
+}
+
+func TestReconnectToPeerStopsWhenDroppedFromPersistentPeers(t *testing.T) {
+	sw := MakeSwitch(cfg, 1, initSwitchFunc)
+	require.NoError(t, sw.Start())
+	t.Cleanup(func() {
+		if err := sw.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	bp := newBlackholePeer(t)
+	addr := bp.addr()
+	require.NoError(t, sw.AddPersistentPeers([]string{addr.String()}))
+
+	policy := testReconnectPolicy()
+	policy.delay = time.Minute
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sw.reconnectToPeerWithPolicy(addr, policy)
+	}()
+
+	require.NoError(t, sw.AddPersistentPeers(nil))
+
+	select {
+	case <-done:
+	case <-time.After(3 * shortLivedPollInterval):
+		t.Fatal("reconnect did not end after the peer was dropped from persistent peers")
+	}
+	require.Zero(t, bp.attempts.Load(), "a dropped peer must not be redialed")
 }
