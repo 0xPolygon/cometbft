@@ -9,7 +9,25 @@ on:
       - v0.38.x
 
 jobs:
+  changes-routing:
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.route.outputs.go }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: technote-space/get-diff-action@v6
+        with:
+          PATTERNS: |
+            **/*.go
+            go.mod
+            go.sum
+            Makefile
+      - id: route
+        run: echo "go=${GIT_DIFF:+true}" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: changes-routing
+    if: needs.changes-routing.outputs.go == 'true'
     name: Build
     runs-on: ubuntu-latest
     strategy:
@@ -23,18 +41,8 @@ jobs:
         with:
           go-version: '1.26.10'
       - uses: actions/checkout@v7
-      - uses: technote-space/get-diff-action@v6
-        with:
-          PATTERNS: |
-            **/*.go
-            "!test/"
-            go.mod
-            go.sum
-            Makefile
-
       - name: install
         run: GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} make build
-        if: env.GIT_DIFF != ''
 
   test_abci_cli:
     runs-on: ubuntu-latest
@@ -45,18 +53,10 @@ jobs:
         with:
           go-version: '1.26.10'
       - uses: actions/checkout@v7
-      - uses: technote-space/get-diff-action@v6
-        with:
-          PATTERNS: |
-            **/*.go
-            go.mod
-            go.sum
       - name: install
         run: make install_abci
-        if: env.GIT_DIFF != ''
       - run: abci/tests/test_cli/test.sh
         shell: bash
-        if: env.GIT_DIFF != ''
 
   test_apps:
     runs-on: ubuntu-latest
@@ -67,16 +67,8 @@ jobs:
         with:
           go-version: '1.26.10'
       - uses: actions/checkout@v7
-      - uses: technote-space/get-diff-action@v6
-        with:
-          PATTERNS: |
-            **/*.go
-            go.mod
-            go.sum
       - name: install
         run: make install install_abci
-        if: env.GIT_DIFF != ''
       - name: test_apps
         run: test/app/test.sh
         shell: bash
-        if: env.GIT_DIFF != ''
