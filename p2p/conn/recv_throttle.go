@@ -68,32 +68,12 @@ func (c *MConnection) recvPausedSoFar() time.Duration {
 	return paused
 }
 
-// startPongTimer arms the pong timeout for a ping just sent. A timer still
-// pending for an earlier ping is kept: the peer owes a pong since then, and
-// restarting the wait on every ping would let holds that push the deadline past
-// the next ping keep a silent peer connected.
+// startPongTimer arms the pong timeout for a ping just sent. sendRoutine sends
+// no other ping until a pong arrives or the peer times out.
 func (c *MConnection) startPongTimer() {
-	c.lastPingAt = time.Now()
-	c.lastPingPausedAt = c.recvPausedSoFar()
-	if c.pongTimer != nil {
-		return
-	}
-	c.pongArmedAt = c.lastPingAt
-	c.pongPausedAt = c.lastPingPausedAt
+	c.pongArmedAt = time.Now()
+	c.pongPausedAt = c.recvPausedSoFar()
 	c.armPongTimer(c.config.PongTimeout)
-}
-
-// pongArrived ends the wait for the oldest unanswered ping. Pongs come back in
-// order, so a ping sent after that one is still unanswered and gets its own
-// deadline, counted from when it was sent.
-func (c *MConnection) pongArrived() {
-	c.stopPongTimer()
-	if !c.lastPingAt.After(c.pongArmedAt) {
-		return
-	}
-	c.pongArmedAt = c.lastPingAt
-	c.pongPausedAt = c.lastPingPausedAt
-	c.armPongTimer(c.pongTimeLeft())
 }
 
 // pongTimeLeft is what's left of PongTimeout since the pending ping, not
@@ -134,7 +114,7 @@ func (c *MConnection) receivedPong() {
 func (c *MConnection) extendPongTimer() bool {
 	select {
 	case <-c.pongRecvCh: // the pong came in after the timer fired
-		c.pongArrived()
+		c.stopPongTimer()
 		return true
 	default:
 	}

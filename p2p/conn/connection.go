@@ -148,10 +148,6 @@ type MConnection struct {
 	// them.
 	pongArmedAt  time.Time
 	pongPausedAt time.Duration
-	// lastPingAt and lastPingPausedAt are the same for the latest ping, which
-	// gets its own deadline once a pong answers an older one.
-	lastPingAt       time.Time
-	lastPingPausedAt time.Duration
 }
 
 // MConnConfig is a MConnection configuration.
@@ -491,6 +487,13 @@ FOR_LOOP:
 				channel.updateStats()
 			}
 		case <-c.pingTimer.C:
+			if c.pongTimer != nil {
+				// The last ping is unanswered and its deadline still runs.
+				// Peers coalesce pong replies, so a second ping could share
+				// its pong and leave one of them waiting for a reply that
+				// never comes.
+				break SELECTION
+			}
 			c.Logger.Debug("Send Ping")
 			_n, err = protoWriter.WriteMsg(mustWrapPacket(&tmp2p.PacketPing{}))
 			if err != nil {
@@ -502,7 +505,7 @@ FOR_LOOP:
 			c.startPongTimer()
 			c.flush()
 		case <-c.pongRecvCh:
-			c.pongArrived()
+			c.stopPongTimer()
 		case <-c.pongTimeoutCh:
 			if !c.extendPongTimer() {
 				c.Logger.Debug("Pong timeout")
