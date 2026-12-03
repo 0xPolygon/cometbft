@@ -347,13 +347,12 @@ contract-tests:
 	dredd
 .PHONY: contract-tests
 
-# Implements test splitting and running. This is pulled directly from
-# the github action workflows for better local reproducibility.
+# Implements deterministic, duration-balanced test sharding for CI and local
+# reproducibility.
 
 GO_TEST_FILES != find $(CURDIR) -name "*_test.go"
 
-# default to four splits by default
-NUM_SPLIT ?= 4
+TEST_SHARDS_FILE ?= .github/test-shards.txt
 
 $(BUILDDIR):
 	mkdir -p $@
@@ -362,12 +361,20 @@ $(BUILDDIR):
 # Note we need to check for both in-package tests (.TestGoFiles) and
 # out-of-package tests (.XTestGoFiles).
 $(BUILDDIR)/packages.txt:$(GO_TEST_FILES) $(BUILDDIR)
-	go list -f "{{ if (or .TestGoFiles .XTestGoFiles) }}{{ .ImportPath }}{{ end }}" ./... | sort > $@
+	go list -f "{{ if (or .TestGoFiles .XTestGoFiles) }}{{ .ImportPath }}{{ end }}" ./... | LC_ALL=C sort > $@
+.PHONY: $(BUILDDIR)/packages.txt
 
-split-test-packages:$(BUILDDIR)/packages.txt
-	split -d -n l/$(NUM_SPLIT) $< $<.
-test-group-%:split-test-packages
-	cat $(BUILDDIR)/packages.txt.$* | xargs go test -mod=readonly -timeout=15m -race -coverprofile=$(BUILDDIR)/$*.profile.out
+validate-test-shards: $(BUILDDIR)/packages.txt
+	@awk 'NF && $$1 !~ /^#/ { if (NF != 2 || $$1 !~ /^(00|01|02|03|04|05)$$/) exit 1 }' $(TEST_SHARDS_FILE)
+	@awk 'NF && $$1 !~ /^#/ { print $$2 }' $(TEST_SHARDS_FILE) | LC_ALL=C sort > $(BUILDDIR)/shard-packages.txt
+	@diff -u $(BUILDDIR)/packages.txt $(BUILDDIR)/shard-packages.txt
+	@for shard in 00 01 02 03 04 05; do \
+		grep -q "^$$shard " $(TEST_SHARDS_FILE) || { echo "test shard $$shard is empty" >&2; exit 1; }; \
+	done
+.PHONY: validate-test-shards
+
+test-group-%: validate-test-shards
+	awk -v shard=$* 'NF && $$1 == shard { print $$2 }' $(TEST_SHARDS_FILE) | xargs go test -mod=readonly -timeout=15m -race -coverprofile=$(BUILDDIR)/$*.profile.out
 
 #? help: Get more info on make commands.
 help: Makefile

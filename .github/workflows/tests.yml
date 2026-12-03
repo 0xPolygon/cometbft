@@ -27,7 +27,8 @@ jobs:
             go.mod
             go.sum
             Makefile
+            .github/test-shards.txt
       - name: Run Go Tests
         run: |
-          make test-group-${{ matrix.part }} NUM_SPLIT=6
+          make test-group-${{ matrix.part }}
         if: env.GIT_DIFF
