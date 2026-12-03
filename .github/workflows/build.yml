@@ -27,7 +27,7 @@ jobs:
 
   build:
     needs: changes-routing
-    if: needs.changes-routing.outputs.go == 'true'
+    if: always() && (needs.changes-routing.result != 'success' || needs.changes-routing.outputs.go == 'true')
     name: Build
     runs-on: ubuntu-latest
     strategy:

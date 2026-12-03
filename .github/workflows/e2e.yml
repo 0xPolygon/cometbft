@@ -34,7 +34,7 @@ jobs:
 
   e2e-test:
     needs: changes-routing
-    if: github.event_name == 'workflow_dispatch' || needs.changes-routing.outputs.go == 'true'
+    if: always() && (github.event_name == 'workflow_dispatch' || needs.changes-routing.result != 'success' || needs.changes-routing.outputs.go == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
