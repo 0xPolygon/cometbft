@@ -639,3 +639,18 @@ func TestBlockerIndexerPruneCompactsOnlyItsPrefix(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockerIndexerCompactionPrefixIsCopied(t *testing.T) {
+	prefix := []byte("block_events")
+	callerPrefix := bytes.Clone(prefix)
+	parent := &compactRecorder{DB: db.NewMemDB()}
+	indexer := blockidxkv.New(db.NewPrefixDB(parent, prefix),
+		blockidxkv.WithCompaction(true, 1), blockidxkv.WithCompactionPrefix(parent, callerPrefix))
+	callerPrefix[0] = 'x'
+
+	require.NoError(t, indexer.Index(getEventsForTesting(1)))
+	_, _, err := indexer.Prune(2)
+	require.NoError(t, err)
+	require.Len(t, parent.ranges, 256)
+	require.Equal(t, prefix, parent.ranges[0][0])
+}

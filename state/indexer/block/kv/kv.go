@@ -73,7 +73,7 @@ func WithCompactionPrefix(parent dbm.DB, prefix []byte) BlockIndexerOption {
 			return
 		}
 		bs.compactStore = parent
-		bs.compactPrefix = prefix
+		bs.compactPrefix = bytes.Clone(prefix)
 	}
 }
 
