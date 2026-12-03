@@ -633,6 +633,9 @@ func TestBlockerIndexerPruneCompactsOnlyItsPrefix(t *testing.T) {
 				require.Zero(t, outside)
 				require.Equal(t, prefix, parent.ranges[0][0])
 				require.Equal(t, []byte("block_eventt"), parent.ranges[255][1])
+				for i := 1; i < len(parent.ranges); i++ {
+					require.Equal(t, parent.ranges[i-1][1], parent.ranges[i][0], "shards %d and %d leave a gap", i-1, i)
+				}
 			} else {
 				require.NotZero(t, outside, "an unscoped index compacts the whole parent keyspace")
 			}
