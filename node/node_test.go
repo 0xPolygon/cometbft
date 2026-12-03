@@ -38,6 +38,7 @@ func TestNodeStartStop(t *testing.T) {
 	config := test.ResetTestRoot("node_node_test")
 	defer os.RemoveAll(config.RootDir)
 	config.RPC.GRPCListenAddress = ""
+	config.RPC.ListenAddress = "tcp://" + testFreeAddr(t)
 
 	// create & start node
 	n, err := DefaultNewNode(config, log.TestingLogger())
@@ -115,6 +116,7 @@ func TestNodeDelayedStart(t *testing.T) {
 	config := test.ResetTestRoot("node_delayed_start_test")
 	defer os.RemoveAll(config.RootDir)
 	config.RPC.GRPCListenAddress = ""
+	config.RPC.ListenAddress = "tcp://" + testFreeAddr(t)
 	now := cmttime.Now()
 
 	// create & start node
@@ -154,6 +156,7 @@ func TestPprofServer(t *testing.T) {
 	config := test.ResetTestRoot("node_pprof_test")
 	defer os.RemoveAll(config.RootDir)
 	config.RPC.GRPCListenAddress = ""
+	config.RPC.ListenAddress = "tcp://" + testFreeAddr(t)
 	config.RPC.PprofListenAddress = testFreeAddr(t)
 
 	// should not work yet
@@ -440,6 +443,7 @@ func TestNodeNewNodeCustomReactors(t *testing.T) {
 	config := test.ResetTestRoot("node_new_node_custom_reactors_test")
 	defer os.RemoveAll(config.RootDir)
 	config.RPC.GRPCListenAddress = ""
+	config.RPC.ListenAddress = "tcp://" + testFreeAddr(t)
 
 	cr := p2pmock.NewReactor()
 	cr.Channels = []*conn.ChannelDescriptor{
