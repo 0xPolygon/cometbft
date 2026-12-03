@@ -246,7 +246,7 @@ func TestCompactUnderPrefix_ContiguousShardsWithinPrefix(t *testing.T) {
 		t.Run(fmt.Sprintf("%x", tc.prefix), func(t *testing.T) {
 			var ranges [][2][]byte
 			t.Cleanup(swapCompactAndLog(func(_ dbm.DB, start, end []byte, _ string) error {
-				ranges = append(ranges, [2][]byte{start, end})
+				ranges = append(ranges, [2][]byte{bytes.Clone(start), bytes.Clone(end)})
 				return nil
 			}))
 			require.NoError(t, CompactUnderPrefix(dbm.NewMemDB(), tc.prefix, "test"))

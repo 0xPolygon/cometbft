@@ -586,19 +586,35 @@ type compactRecorder struct {
 }
 
 func (r *compactRecorder) Compact(start, end []byte) error {
-	r.ranges = append(r.ranges, [2][]byte{start, end})
+	r.ranges = append(r.ranges, [2][]byte{bytes.Clone(start), bytes.Clone(end)})
 	return r.DB.Compact(start, end)
 }
 
+// The unscoped cases rely on dbm.PrefixDB.Compact passing its range to the
+// parent unprefixed, as the pinned cometbft-db does.
 func TestBlockerIndexerPruneCompactsOnlyItsPrefix(t *testing.T) {
 	prefix := []byte("block_events")
-	for _, scoped := range []bool{true, false} {
-		t.Run(fmt.Sprintf("scoped=%v", scoped), func(t *testing.T) {
+	tests := []struct {
+		name   string
+		scoped bool
+		option func(parent db.DB) []blockidxkv.BlockIndexerOption
+	}{
+		{name: "scoped", scoped: true, option: func(parent db.DB) []blockidxkv.BlockIndexerOption {
+			return []blockidxkv.BlockIndexerOption{blockidxkv.WithCompactionPrefix(parent, prefix)}
+		}},
+		{name: "unscoped", option: func(db.DB) []blockidxkv.BlockIndexerOption { return nil }},
+		{name: "empty prefix falls back", option: func(parent db.DB) []blockidxkv.BlockIndexerOption {
+			return []blockidxkv.BlockIndexerOption{blockidxkv.WithCompactionPrefix(parent, nil)}
+		}},
+		{name: "nil parent falls back", option: func(db.DB) []blockidxkv.BlockIndexerOption {
+			return []blockidxkv.BlockIndexerOption{blockidxkv.WithCompactionPrefix(nil, prefix)}
+		}},
+	}
+	for _, tc := range tests {
+		scoped := tc.scoped
+		t.Run(tc.name, func(t *testing.T) {
 			parent := &compactRecorder{DB: db.NewMemDB()}
-			opts := []blockidxkv.BlockIndexerOption{blockidxkv.WithCompaction(true, 1)}
-			if scoped {
-				opts = append(opts, blockidxkv.WithCompactionPrefix(parent, prefix))
-			}
+			opts := append([]blockidxkv.BlockIndexerOption{blockidxkv.WithCompaction(true, 1)}, tc.option(parent)...)
 			indexer := blockidxkv.New(db.NewPrefixDB(parent, prefix), opts...)
 			for h := int64(1); h <= 3; h++ {
 				require.NoError(t, indexer.Index(getEventsForTesting(h)))

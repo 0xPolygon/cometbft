@@ -65,9 +65,13 @@ func WithCompaction(compact bool, compactionInterval int64) BlockIndexerOption {
 }
 
 // WithCompactionPrefix makes compaction cover only the keys under prefix in
-// parent, for an index whose store is dbm.NewPrefixDB(parent, prefix).
+// parent, for an index whose store is dbm.NewPrefixDB(parent, prefix). A nil
+// parent or an empty prefix leaves the default whole-store compaction in place.
 func WithCompactionPrefix(parent dbm.DB, prefix []byte) BlockIndexerOption {
 	return func(bs *BlockerIndexer) {
+		if parent == nil || len(prefix) == 0 {
+			return
+		}
 		bs.compactStore = parent
 		bs.compactPrefix = prefix
 	}
