@@ -175,6 +175,46 @@ func TestPeerFlushesByteMetricsOnTicker(t *testing.T) {
 	require.True(t, p.IsRunning(), "the bytes must come from the ticker, not the flush on stop")
 }
 
+func TestPeerFlushesBytesCountedAfterStop(t *testing.T) {
+	rp := &remotePeer{PrivKey: ed25519.GenPrivKey(), Config: cfg}
+	rp.Start()
+	t.Cleanup(rp.Stop)
+
+	p, err := createOutboundPeerAndPerformHandshake(rp.Addr(), cfg, cmtconn.DefaultMConnConfig())
+	require.NoError(t, err)
+	m, r := recordingMetrics()
+	p.metrics = m
+	require.NoError(t, p.Start())
+	require.NoError(t, p.Stop())
+
+	// A receive callback that was still running when the peer stopped.
+	p.bytes.recv[testCh].Add(5)
+	p.mlc.messageType(&p2pproto.PexRequest{}).recv.Add(5)
+	p.flushIfStopped()
+
+	recv, _ := r.peerRecv.snapshot()
+	msgRecv, _ := r.msgRecv.snapshot()
+	require.Equal(t, float64(5), recv["peer_id,"+string(p.ID())+",chID,"+fmt.Sprintf("%#x", testCh)])
+	require.Equal(t, float64(5), msgRecv["message_type,p2p_PexRequest"])
+}
+
+func TestPeerDoesNotFlushPerMessageWhileRunning(t *testing.T) {
+	rp := &remotePeer{PrivKey: ed25519.GenPrivKey(), Config: cfg}
+	rp.Start()
+	t.Cleanup(rp.Stop)
+
+	p, err := createOutboundPeerAndPerformHandshake(rp.Addr(), cfg, cmtconn.DefaultMConnConfig())
+	require.NoError(t, err)
+	m, r := recordingMetrics()
+	p.metrics = m
+	require.NoError(t, p.Start())
+	t.Cleanup(func() { _ = p.Stop() })
+
+	require.True(t, p.Send(Envelope{ChannelID: testCh, Message: &p2pproto.PexRequest{}}))
+	_, calls := r.peerSend.snapshot()
+	require.Zero(t, calls, "a running peer must leave its bytes to the ticker")
+}
+
 func TestSwitchPeerByteMetrics(t *testing.T) {
 	m1, r1 := recordingMetrics()
 	m2, r2 := recordingMetrics()

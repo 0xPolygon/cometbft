@@ -295,6 +295,7 @@ func (p *peer) send(chID byte, msg proto.Message, sendFunc func(byte, []byte) bo
 		n := uint64(len(msgBytes))
 		p.bytes.sent[chID].Add(n)
 		msgType.sent.Add(n)
+		p.flushIfStopped()
 	}
 	return res
 }
@@ -417,6 +418,17 @@ func (p *peer) metricsReporter() {
 	}
 }
 
+// flushIfStopped exports bytes counted after metricsReporter's final flush, by
+// a send or receive that was already running when the peer stopped. Bytes
+// counted before quit is closed are left to that final flush.
+func (p *peer) flushIfStopped() {
+	select {
+	case <-p.Quit():
+		p.flushByteMetrics()
+	default:
+	}
+}
+
 // flushByteMetrics also flushes the message-type counters shared with the
 // other peers, so they keep moving while any peer is connected.
 func (p *peer) flushByteMetrics() {
@@ -467,6 +479,7 @@ func createMConnection(
 		n := uint64(len(msgBytes))
 		p.bytes.recv[chID].Add(n)
 		p.mlc.messageType(msg).recv.Add(n)
+		p.flushIfStopped()
 		reactor.Receive(Envelope{
 			ChannelID: chID,
 			Src:       p,
