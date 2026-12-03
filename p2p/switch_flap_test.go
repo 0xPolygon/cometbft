@@ -106,6 +106,37 @@ func TestSwitchDelaysRedialAfterShortLivedPersistentConn(t *testing.T) {
 	assert.False(t, p.IsRunning())
 }
 
+func TestSwitchCapsShortLivedDelayAtPersistentRedialInterval(t *testing.T) {
+	c := *cfg
+	c.PersistentPeersMaxDialPeriod = time.Second
+	sw := MakeSwitch(&c, 1, initSwitchFunc)
+	require.NoError(t, sw.Start())
+	t.Cleanup(func() {
+		if err := sw.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	maxDelay := sw.persistentRedialInterval()
+	require.Less(t, maxDelay, sw.shortLived.base)
+
+	rp := &remotePeer{PrivKey: ed25519.GenPrivKey(), Config: cfg}
+	rp.Start()
+	defer rp.Stop()
+
+	require.NoError(t, sw.AddPersistentPeers([]string{rp.Addr().String()}))
+	require.NoError(t, sw.DialPeerWithAddress(rp.Addr()))
+	p := sw.Peers().Get(rp.ID())
+	require.NotNil(t, p)
+	require.NoError(t, p.(*peer).CloseConn())
+
+	var wait time.Duration
+	require.Eventually(t, func() bool {
+		wait = sw.shortLived.cooldown(rp.ID())
+		return wait > 0
+	}, 5*time.Second, 10*time.Millisecond)
+	require.LessOrEqual(t, wait, maxDelay, "the short-lived delay is capped at the persistent redial interval")
+}
+
 func TestSwitchShortLivedDefaults(t *testing.T) {
 	sw := NewSwitch(cfg, nil)
 	assert.Equal(t, 30*time.Second, sw.shortLived.threshold)

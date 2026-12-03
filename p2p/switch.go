@@ -779,8 +779,9 @@ func (sw *Switch) AddPersistentPeers(addrs []string) error {
 		return err
 	}
 	sw.peerCfgMtx.Lock()
+	defer sw.peerCfgMtx.Unlock()
 	sw.persistentPeersAddrs = netAddrs
-	sw.peerCfgMtx.Unlock()
+	// under peerCfgMtx, so a concurrent update can't prune by a stale list
 	sw.shortLived.retain(netAddrs)
 	return nil
 }
