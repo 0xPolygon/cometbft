@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
-	"math"
 	"net"
 	"testing"
 	"time"
@@ -568,86 +567,58 @@ func TestMConnectionThrottleRecv(t *testing.T) {
 	defer client.Close()
 	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, cfg)
 	mconn.quitRecvRoutine = make(chan struct{})
-	own := mconn._maxDelimitedPacketMsgSize
+	// At this rate a packet of n bytes takes n/1000 seconds: 100 bytes is 100ms.
+	const rate = 1000
 
 	tests := []struct {
 		name     string
-		rate     int64
+		due      time.Duration // recvDue relative to now; zero means unset
+		readAgo  time.Duration // how long before now the read started
 		n        int
-		readTime time.Duration
 		min, max time.Duration
 	}{
-		// At 10 B/ms, an own-size packet would otherwise wait about 100ms.
-		{name: "own-size packet", rate: int64(own) * 10, n: own, max: 50 * time.Millisecond},
-		{name: "a byte over our size waits for the whole packet", rate: int64(own+1) * 10, n: own + 1, min: 100 * time.Millisecond, max: 180 * time.Millisecond},
-		{name: "read took the whole time", rate: int64(own+1) * 10, n: own + 1, readTime: 100 * time.Millisecond, max: 50 * time.Millisecond},
-		{name: "read took half the time", rate: int64(own+1) * 5, n: own + 1, readTime: 100 * time.Millisecond, min: 100 * time.Millisecond, max: 180 * time.Millisecond},
-		{name: "unlimited rate", rate: 0, n: own + 10_000, max: 50 * time.Millisecond},
+		{name: "a fresh connection gets the burst", n: 100, max: 50 * time.Millisecond},
+		{name: "beyond the burst waits for the rate", due: time.Millisecond, n: 100, min: 90 * time.Millisecond, max: 180 * time.Millisecond},
+		{name: "a slow read is its own credit", readAgo: 200 * time.Millisecond, n: 200, max: 50 * time.Millisecond},
+		{name: "a slow read covers only its own bytes", readAgo: 100 * time.Millisecond, n: 300, min: 90 * time.Millisecond, max: 180 * time.Millisecond},
+		{name: "a long idle banks only the burst", due: -10 * time.Second, n: 300, min: 190 * time.Millisecond, max: 280 * time.Millisecond},
+		{name: "debt carries over to the next packet", due: 100 * time.Millisecond, n: 100, min: 190 * time.Millisecond, max: 280 * time.Millisecond},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mconn.config.RecvRate = tt.rate
-			start := time.Now()
-			mconn.throttleRecv(tt.n, tt.readTime)
-			elapsed := time.Since(start)
+			mconn.config.RecvRate = rate
+			now := time.Now()
+			mconn.recvDue = time.Time{}
+			if tt.due != 0 {
+				mconn.recvDue = now.Add(tt.due)
+			}
+			mconn.throttleRecv(tt.n, now.Add(-tt.readAgo))
+			elapsed := time.Since(now)
 			assert.GreaterOrEqual(t, elapsed, tt.min)
 			assert.Less(t, elapsed, tt.max)
 		})
 	}
 
-	mconn.config.RecvRate = 1
-	close(mconn.quitRecvRoutine)
-	start := time.Now()
-	mconn.throttleRecv(own+10_000, 0)
-	assert.Less(t, time.Since(start), 50*time.Millisecond, "stopped connection")
+	t.Run("unlimited rate never waits and clears the debt", func(t *testing.T) {
+		mconn.config.RecvRate = 0
+		mconn.recvDue = time.Now().Add(time.Hour)
+		start := time.Now()
+		mconn.throttleRecv(10_000, start)
+		assert.Less(t, time.Since(start), 50*time.Millisecond)
+		assert.True(t, mconn.recvDue.IsZero())
+	})
+
+	t.Run("stopped connection", func(t *testing.T) {
+		mconn.config.RecvRate = 1
+		close(mconn.quitRecvRoutine)
+		start := time.Now()
+		mconn.throttleRecv(10_000, start)
+		assert.Less(t, time.Since(start), 50*time.Millisecond)
+	})
 }
 
-// The size ReadMsg returns includes the length prefix, so a full packet of our
-// own size, framed as on the wire, has to pass unthrottled.
-func TestMConnectionThrottleRecvFramedPackets(t *testing.T) {
-	cfg := DefaultMConnConfig()
-	server, client := net.Pipe()
-	defer server.Close()
-	defer client.Close()
-	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, cfg)
-	mconn.quitRecvRoutine = make(chan struct{})
-	// At this rate an own-size packet would otherwise wait about 100ms.
-	mconn.config.RecvRate = int64(mconn._maxPacketMsgSize) * 10
-
-	tests := []struct {
-		name      string
-		channelID int32
-		payload   int
-		throttled bool
-	}{
-		{name: "own-size packet on channel 1", channelID: 0x01, payload: cfg.MaxPacketMsgPayloadSize},
-		{name: "own-size packet on the widest channel ID", channelID: math.MaxUint8, payload: cfg.MaxPacketMsgPayloadSize},
-		{name: "a payload byte over our size", channelID: math.MaxUint8, payload: cfg.MaxPacketMsgPayloadSize + 1, throttled: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			_, err := protoio.NewDelimitedWriter(&buf).WriteMsg(mustWrapPacket(&tmp2p.PacketMsg{
-				ChannelID: tt.channelID, EOF: true, Data: make([]byte, tt.payload),
-			}))
-			require.NoError(t, err)
-			var packet tmp2p.Packet
-			n, err := protoio.NewDelimitedReader(&buf, mconn._maxRecvPacketMsgSize).ReadMsg(&packet)
-			require.NoError(t, err)
-
-			start := time.Now()
-			mconn.throttleRecv(n, 0)
-			if tt.throttled {
-				assert.GreaterOrEqual(t, time.Since(start), 90*time.Millisecond)
-			} else {
-				assert.Less(t, time.Since(start), 50*time.Millisecond)
-			}
-		})
-	}
-}
-
-// With a larger own packet size the receive monitor admits each packet up to
-// it per sample, so larger packets have to be charged in full to hold the rate.
+// Packets larger than ours are charged in full, also when our own packet size
+// is larger than the default.
 func TestMConnectionLargerPacketsKeepRecvRateWithLargeOwnPackets(t *testing.T) {
 	const (
 		packets = 4
@@ -679,9 +650,9 @@ func TestMConnectionLargerPacketsKeepRecvRateWithLargeOwnPackets(t *testing.T) {
 	for i := 0; i < packets; i++ {
 		require.True(t, expectSend(chOnRcv))
 	}
-	// 128 KiB at 64 KiB/s. Charging only the bytes beyond our own packet size
-	// gets it through in about 1.5s.
-	assert.GreaterOrEqual(t, time.Since(start), 1900*time.Millisecond)
+	// 128 KiB at 64 KiB/s, less one burst allowance. Charging only the bytes
+	// beyond our own packet size gets it through in about 1.5s.
+	assert.GreaterOrEqual(t, time.Since(start), 1800*time.Millisecond)
 }
 
 // A large packet that arrives no faster than RecvRate isn't held again after
@@ -753,10 +724,52 @@ func TestMConnectionLargePacketsKeepRecvRate(t *testing.T) {
 	for i := 0; i < packets; i++ {
 		require.True(t, expectSend(chOnRcv))
 	}
-	// 64 KiB at 64 KiB/s, less the first packet that starts in an empty sample
-	// and the per-sample allowance: well over half a second. Reading one large
-	// packet per 100ms sample, as recvMonitor alone allows, takes about 0.3s.
+	// 64 KiB at 64 KiB/s, less one burst allowance: well over half a second.
+	// Reading one large packet per 100ms sample, as recvMonitor alone allows,
+	// takes about 0.3s.
 	assert.GreaterOrEqual(t, time.Since(start), 600*time.Millisecond)
+}
+
+// Small and large packets share one byte budget: the pause after a large packet
+// must not let the small packets before it go uncharged.
+func TestMConnectionMixedPacketSizesKeepRecvRate(t *testing.T) {
+	const (
+		rounds = 6
+		small  = 6
+		large  = 16 * 1024
+		rate   = 64 * 1024
+	)
+	cfg := DefaultMConnConfig()
+	cfg.RecvRate = rate
+	chOnRcv := make(chan struct{}, rounds*(small+1))
+	server, client := NetPipe()
+	defer client.Close()
+	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}},
+		func(byte, []byte) { chOnRcv <- struct{}{} }, func(any) {}, cfg)
+	mconn.SetLogger(log.TestingLogger())
+	require.NoError(t, mconn.Start())
+	defer mconn.Stop() //nolint:errcheck // ignore for tests
+
+	var buf bytes.Buffer
+	w := protoio.NewDelimitedWriter(&buf)
+	for r := 0; r < rounds; r++ {
+		for i := 0; i < small; i++ {
+			_, err := w.WriteMsg(mustWrapPacket(&tmp2p.PacketMsg{ChannelID: 0x01, EOF: true, Data: make([]byte, cfg.MaxPacketMsgPayloadSize)}))
+			require.NoError(t, err)
+		}
+		_, err := w.WriteMsg(mustWrapPacket(&tmp2p.PacketMsg{ChannelID: 0x01, EOF: true, Data: make([]byte, large)}))
+		require.NoError(t, err)
+	}
+	total := buf.Len()
+	go func() { _, _ = client.Write(buf.Bytes()) }()
+
+	start := time.Now()
+	for i := 0; i < rounds*(small+1); i++ {
+		require.True(t, expectSend(chOnRcv))
+	}
+	// Everything beyond one burst allowance has to wait for RecvRate.
+	minElapsed := time.Duration(int64(total-int(recvBurst*rate/time.Second)) * int64(time.Second) / rate)
+	assert.GreaterOrEqual(t, time.Since(start), minElapsed*95/100)
 }
 
 func TestMConnectionPacketSizeBounds(t *testing.T) {

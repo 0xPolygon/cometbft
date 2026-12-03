@@ -2,7 +2,6 @@ package conn
 
 import (
 	"bufio"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -132,8 +131,10 @@ type MConnection struct {
 
 	_maxPacketMsgSize     int
 	_maxRecvPacketMsgSize int
-	// ReadMsg counts the length prefix, so our own packets read up to this.
-	_maxDelimitedPacketMsgSize int
+
+	// recvDue is when the bytes read so far would have finished arriving at
+	// RecvRate. Only recvRoutine touches it.
+	recvDue time.Time
 }
 
 // MConnConfig is a MConnection configuration.
@@ -228,7 +229,6 @@ func NewMConnectionWithConfig(
 	// packetMsgSize() is a bit heavy, so call just once
 	mconn._maxPacketMsgSize = packetMsgSize(config.MaxPacketMsgPayloadSize)
 	mconn._maxRecvPacketMsgSize = packetMsgSize(maxRecvPayloadSize(config))
-	mconn._maxDelimitedPacketMsgSize = mconn._maxPacketMsgSize + len(binary.AppendUvarint(nil, uint64(mconn._maxPacketMsgSize)))
 
 	return mconn
 }
@@ -621,9 +621,6 @@ func (c *MConnection) recvRoutine() {
 
 FOR_LOOP:
 	for {
-		// Block until .recvMonitor says we can read.
-		c.recvMonitor.Limit(c._maxPacketMsgSize, atomic.LoadInt64(&c.config.RecvRate), true)
-
 		// Peek into bufConnReader for debugging
 		/*
 			if numBytes := c.bufConnReader.Buffered(); numBytes > 0 {
@@ -664,7 +661,7 @@ FOR_LOOP:
 			break FOR_LOOP
 		}
 
-		c.throttleRecv(_n, time.Since(readStart))
+		c.throttleRecv(_n, readStart)
 
 		// Read more depending on packet type.
 		switch pkt := packet.Sum.(type) {
@@ -728,25 +725,6 @@ func (c *MConnection) stopPongTimer() {
 	if c.pongTimer != nil {
 		_ = c.pongTimer.Stop()
 		c.pongTimer = nil
-	}
-}
-
-// throttleRecv holds a packet larger than our own packet size for its full
-// size at RecvRate, less the time reading it already took. recvMonitor.Limit
-// only lets a packet start once the current sample has room, and drops a
-// sample's excess when the next one begins, so it holds the rate only for
-// packets no larger than the ones we send.
-func (c *MConnection) throttleRecv(n int, readTime time.Duration) {
-	rate := atomic.LoadInt64(&c.config.RecvRate)
-	if n <= c._maxDelimitedPacketMsgSize || rate <= 0 {
-		return
-	}
-	// A timer with a non-positive duration fires at once.
-	t := time.NewTimer(time.Duration(int64(n)*int64(time.Second)/rate) - readTime)
-	defer t.Stop()
-	select {
-	case <-t.C:
-	case <-c.quitRecvRoutine:
 	}
 }
 
