@@ -186,15 +186,22 @@ func TestPeerFlushesBytesCountedAfterStop(t *testing.T) {
 	p.metrics = m
 	require.NoError(t, p.Start())
 	require.NoError(t, p.Stop())
+	<-p.metricsDone
 
-	// A receive callback that was still running when the peer stopped.
-	p.bytes.recv[testCh].Add(5)
-	p.mlc.messageType(&p2pproto.PexRequest{}).recv.Add(5)
-	p.flushIfStopped()
+	// A send and a receive callback that were still running when the peer stopped.
+	pex := p.mlc.messageType(&p2pproto.PexRequest{})
+	key := "peer_id," + string(p.ID()) + ",chID," + fmt.Sprintf("%#x", testCh)
 
+	p.countSent(testCh, pex, 3)
+	sent, _ := r.peerSend.snapshot()
+	msgSent, _ := r.msgSend.snapshot()
+	require.Equal(t, float64(3), sent[key])
+	require.Equal(t, float64(3), msgSent["message_type,p2p_PexRequest"])
+
+	p.countRecv(testCh, pex, 5)
 	recv, _ := r.peerRecv.snapshot()
 	msgRecv, _ := r.msgRecv.snapshot()
-	require.Equal(t, float64(5), recv["peer_id,"+string(p.ID())+",chID,"+fmt.Sprintf("%#x", testCh)])
+	require.Equal(t, float64(5), recv[key])
 	require.Equal(t, float64(5), msgRecv["message_type,p2p_PexRequest"])
 }
 

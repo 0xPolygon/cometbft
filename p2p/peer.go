@@ -124,8 +124,10 @@ type peer struct {
 
 	metrics       *Metrics
 	metricsTicker *time.Ticker
-	mlc           *metricsLabelCache
-	bytes         peerByteCounters
+	// metricsDone is closed once metricsReporter has made its final flush.
+	metricsDone chan struct{}
+	mlc         *metricsLabelCache
+	bytes       peerByteCounters
 
 	// When removal of a peer fails, we set this flag
 	removalAttemptFailed bool
@@ -150,6 +152,7 @@ func newPeer(
 		channels:      nodeInfo.(DefaultNodeInfo).Channels,
 		Data:          cmap.NewCMap(),
 		metricsTicker: time.NewTicker(metricsTickerDuration),
+		metricsDone:   make(chan struct{}),
 		metrics:       NopMetrics(),
 		mlc:           mlc,
 	}
@@ -292,10 +295,7 @@ func (p *peer) send(chID byte, msg proto.Message, sendFunc func(byte, []byte) bo
 	}
 	res := sendFunc(chID, msgBytes)
 	if res {
-		n := uint64(len(msgBytes))
-		p.bytes.sent[chID].Add(n)
-		msgType.sent.Add(n)
-		p.flushIfStopped()
+		p.countSent(chID, msgType, len(msgBytes))
 	}
 	return res
 }
@@ -400,6 +400,7 @@ func PeerMetrics(metrics *Metrics) PeerOption {
 }
 
 func (p *peer) metricsReporter() {
+	defer close(p.metricsDone)
 	for {
 		select {
 		case <-p.metricsTicker.C:
@@ -416,24 +417,6 @@ func (p *peer) metricsReporter() {
 			return
 		}
 	}
-}
-
-// flushIfStopped exports bytes counted after metricsReporter's final flush, by
-// a send or receive that was already running when the peer stopped. Bytes
-// counted before quit is closed are left to that final flush.
-func (p *peer) flushIfStopped() {
-	select {
-	case <-p.Quit():
-		p.flushByteMetrics()
-	default:
-	}
-}
-
-// flushByteMetrics also flushes the message-type counters shared with the
-// other peers, so they keep moving while any peer is connected.
-func (p *peer) flushByteMetrics() {
-	p.bytes.flush(p.metrics, p.ID())
-	p.mlc.flush(p.metrics)
 }
 
 //------------------------------------------------------------------
@@ -476,10 +459,7 @@ func createMConnection(
 				panic(fmt.Errorf("unwrapping message: %s", err))
 			}
 		}
-		n := uint64(len(msgBytes))
-		p.bytes.recv[chID].Add(n)
-		p.mlc.messageType(msg).recv.Add(n)
-		p.flushIfStopped()
+		p.countRecv(chID, p.mlc.messageType(msg), len(msgBytes))
 		reactor.Receive(Envelope{
 			ChannelID: chID,
 			Src:       p,
