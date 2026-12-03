@@ -599,6 +599,19 @@ func TestMConnectionThrottleRecv(t *testing.T) {
 		})
 	}
 
+	t.Run("idle time in a blocked read credits only that packet", func(t *testing.T) {
+		mconn.config.RecvRate = rate
+		mconn.recvDue = time.Time{}
+		now := time.Now()
+		assert.True(t, mconn.throttleRecv(100, now.Add(-10*time.Second))) // the read blocked 10s
+		assert.Less(t, time.Since(now), 50*time.Millisecond)
+		now = time.Now()
+		assert.True(t, mconn.throttleRecv(300, now))
+		elapsed := time.Since(now)
+		assert.GreaterOrEqual(t, elapsed, 190*time.Millisecond, "the idle 10s carried over to the next packet")
+		assert.Less(t, elapsed, 280*time.Millisecond)
+	})
+
 	t.Run("unlimited rate never waits and clears the debt", func(t *testing.T) {
 		mconn.config.RecvRate = 0
 		mconn.recvDue = time.Now().Add(time.Hour)
