@@ -175,23 +175,26 @@ func TestSwitchWaitToRedial(t *testing.T) {
 		}
 	})
 
-	t.Run("returns true once the delay passes", func(t *testing.T) {
+	t.Run("waits for the delay plus jitter", func(t *testing.T) {
+		sw.rng.Seed(seedForSlowJitter())
 		start := time.Now()
-		require.True(t, sw.waitToRedial(&NetAddress{ID: "absent"}, 10*time.Millisecond))
-		require.GreaterOrEqual(t, time.Since(start), 10*time.Millisecond)
+		sw.waitToRedial(&NetAddress{ID: "absent"}, 10*time.Millisecond)
+		require.GreaterOrEqual(t, time.Since(start), 2*time.Second, "the jitter is at least 2s with this seed")
 	})
 
 	t.Run("ends early when the peer connects", func(t *testing.T) {
 		mp := newMockPeer(net.IP{127, 0, 0, 9})
-		done := make(chan bool, 1)
-		go func() { done <- sw.waitToRedial(&NetAddress{ID: mp.ID()}, time.Minute) }()
+		done := make(chan struct{})
+		go func() {
+			sw.waitToRedial(&NetAddress{ID: mp.ID()}, time.Minute)
+			close(done)
+		}()
 
 		require.NoError(t, sw.peers.Add(mp))
 		defer sw.peers.Remove(mp)
 
 		select {
-		case ok := <-done:
-			require.False(t, ok)
+		case <-done:
 		case <-time.After(3 * shortLivedPollInterval):
 			t.Fatal("wait did not end after the peer connected")
 		}
@@ -202,13 +205,15 @@ func TestSwitchWaitToRedialEndsOnStop(t *testing.T) {
 	sw := MakeSwitch(cfg, 1, initSwitchFunc)
 	require.NoError(t, sw.Start())
 
-	done := make(chan bool, 1)
-	go func() { done <- sw.waitToRedial(&NetAddress{ID: "absent"}, time.Minute) }()
+	done := make(chan struct{})
+	go func() {
+		sw.waitToRedial(&NetAddress{ID: "absent"}, time.Minute)
+		close(done)
+	}()
 	require.NoError(t, sw.Stop())
 
 	select {
-	case ok := <-done:
-		require.False(t, ok)
+	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("wait did not end when the switch stopped")
 	}

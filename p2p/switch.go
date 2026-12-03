@@ -547,9 +547,7 @@ func (sw *Switch) reconnectToPeerWithPolicy(addr *NetAddress, policy reconnectPo
 	start := time.Now()
 	if policy.delay > 0 {
 		sw.Logger.Info("Peer dropped a short-lived connection. Delaying reconnect", "addr", addr, "delay", policy.delay)
-		if !sw.waitToRedial(addr, policy.delay) {
-			return
-		}
+		sw.waitToRedial(addr, policy.delay)
 	}
 	sw.Logger.Info("Reconnecting to peer", "addr", addr)
 

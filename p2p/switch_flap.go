@@ -71,11 +71,12 @@ func (s *shortLivedConns) retain(addrs []*NetAddress) {
 }
 
 // waitToRedial holds off redialing addr for delay plus the usual dial jitter.
-// It returns false, ending the reconnect, when the switch stops or the peer
-// connects in the meantime, inbound for instance. Ending early releases the
-// per-peer reconnect slot, so the next disconnect of that connection schedules
-// a reconnect with its own delay instead of being absorbed by this one.
-func (sw *Switch) waitToRedial(addr *NetAddress, delay time.Duration) bool {
+// It returns early when the switch stops or the peer connects in the meantime,
+// inbound for instance; the first dial then finds the switch stopped or the
+// peer connected and ends the reconnect. Ending early releases the per-peer
+// reconnect slot, so the next disconnect of that connection schedules a
+// reconnect with its own delay instead of being absorbed by this one.
+func (sw *Switch) waitToRedial(addr *NetAddress, delay time.Duration) {
 	jitter := time.Duration(sw.rng.Int63n(dialRandomizerIntervalMilliseconds)) * time.Millisecond
 	deadline := time.NewTimer(delay + jitter)
 	defer deadline.Stop()
@@ -85,13 +86,13 @@ func (sw *Switch) waitToRedial(addr *NetAddress, delay time.Duration) bool {
 	for {
 		select {
 		case <-deadline.C:
-			return sw.IsRunning()
+			return
 		case <-poll.C:
 			if sw.peers.Has(addr.ID) {
-				return false
+				return
 			}
 		case <-sw.Quit():
-			return false
+			return
 		}
 	}
 }
