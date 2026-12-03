@@ -16,13 +16,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@f27caffdd0fb9b13f4fc191c016bb4e0632844af # v6
+        if: github.event_name != 'workflow_dispatch'
         with:
           PATTERNS: |
             **/**.go
             go.mod
             go.sum
       - id: route
-        run: echo "go=${GIT_DIFF:+true}" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = 'workflow_dispatch' ]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=${GIT_DIFF:+true}" >> "$GITHUB_OUTPUT"
+          fi
 
   e2e-test:
     needs: changes-routing
