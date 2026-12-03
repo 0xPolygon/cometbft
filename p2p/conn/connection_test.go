@@ -502,27 +502,57 @@ func TestMConnectionReadErrorLongMessage(t *testing.T) {
 	client := mconnClient.conn
 	protoWriter := protoio.NewDelimitedWriter(client)
 
-	// send msg thats just right
-	var packet = tmp2p.PacketMsg{
+	// a peer with a larger max_packet_msg_payload_size than ours is accepted up
+	// to the receive bound
+	for _, size := range []int{mconnServer.config.MaxPacketMsgPayloadSize + 100, maxRecvPacketMsgPayloadSize} {
+		packet := tmp2p.PacketMsg{
+			ChannelID: 0x01,
+			EOF:       true,
+			Data:      make([]byte, size),
+		}
+
+		_, err := protoWriter.WriteMsg(mustWrapPacket(&packet))
+		require.NoError(t, err)
+		assert.True(t, expectSend(chOnRcv), "msg of %d bytes", size)
+	}
+
+	// send msg thats too long
+	packet := tmp2p.PacketMsg{
 		ChannelID: 0x01,
 		EOF:       true,
-		Data:      make([]byte, mconnClient.config.MaxPacketMsgPayloadSize),
+		Data:      make([]byte, maxRecvPacketMsgPayloadSize+1),
 	}
 
 	_, err := protoWriter.WriteMsg(mustWrapPacket(&packet))
-	require.NoError(t, err)
-	assert.True(t, expectSend(chOnRcv), "msg just right")
-
-	// send msg thats too long
-	packet = tmp2p.PacketMsg{
-		ChannelID: 0x01,
-		EOF:       true,
-		Data:      make([]byte, mconnClient.config.MaxPacketMsgPayloadSize+100),
-	}
-
-	_, err = protoWriter.WriteMsg(mustWrapPacket(&packet))
 	require.Error(t, err)
 	assert.True(t, expectSend(chOnErr), "msg too long")
+}
+
+func TestMConnectionPacketSizeBounds(t *testing.T) {
+	tests := []struct {
+		name        string
+		ownPayload  int
+		sendPayload int
+		recvPayload int
+	}{
+		{name: "default payload", ownPayload: defaultMaxPacketMsgPayloadSize, sendPayload: defaultMaxPacketMsgPayloadSize, recvPayload: maxRecvPacketMsgPayloadSize},
+		{name: "just under the receive bound", ownPayload: maxRecvPacketMsgPayloadSize - 1, sendPayload: maxRecvPacketMsgPayloadSize - 1, recvPayload: maxRecvPacketMsgPayloadSize},
+		{name: "larger own payload is kept", ownPayload: 2 * maxRecvPacketMsgPayloadSize, sendPayload: 2 * maxRecvPacketMsgPayloadSize, recvPayload: 2 * maxRecvPacketMsgPayloadSize},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultMConnConfig()
+			cfg.MaxPacketMsgPayloadSize = tc.ownPayload
+			server, client := net.Pipe()
+			defer server.Close()
+			defer client.Close()
+
+			mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, cfg)
+			assert.Equal(t, packetMsgSize(tc.sendPayload), mconn._maxPacketMsgSize)
+			assert.Equal(t, packetMsgSize(tc.recvPayload), mconn._maxRecvPacketMsgSize)
+		})
+	}
 }
 
 func TestMConnectionReadErrorUnknownMsgType(t *testing.T) {

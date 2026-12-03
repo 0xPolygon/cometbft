@@ -28,6 +28,13 @@ import (
 const (
 	defaultMaxPacketMsgPayloadSize = 1024
 
+	// maxRecvPacketMsgPayloadSize is the largest packet payload accepted from a
+	// peer when our own max_packet_msg_payload_size is smaller. The setting only
+	// shapes how we split messages when sending, so a peer configured with a
+	// larger value is otherwise dropped on its first full packet. Reassembled
+	// messages stay bounded by each channel's RecvMessageCapacity.
+	maxRecvPacketMsgPayloadSize = 64 * 1024
+
 	numBatchPacketMsgs = 10
 	minReadBufferSize  = 1024
 	minWriteBufferSize = 65536
@@ -122,7 +129,8 @@ type MConnection struct {
 
 	created time.Time // time of creation
 
-	_maxPacketMsgSize int
+	_maxPacketMsgSize     int
+	_maxRecvPacketMsgSize int
 }
 
 // MConnConfig is a MConnection configuration.
@@ -214,8 +222,9 @@ func NewMConnectionWithConfig(
 
 	mconn.BaseService = *service.NewBaseService(nil, "MConnection", mconn)
 
-	// maxPacketMsgSize() is a bit heavy, so call just once
-	mconn._maxPacketMsgSize = mconn.maxPacketMsgSize()
+	// packetMsgSize() is a bit heavy, so call just once
+	mconn._maxPacketMsgSize = packetMsgSize(config.MaxPacketMsgPayloadSize)
+	mconn._maxRecvPacketMsgSize = packetMsgSize(max(config.MaxPacketMsgPayloadSize, maxRecvPacketMsgPayloadSize))
 
 	return mconn
 }
@@ -604,7 +613,7 @@ func (c *MConnection) sendPacketMsgOnChannel(w protoio.Writer, sendChannel *Chan
 func (c *MConnection) recvRoutine() {
 	defer c._recover()
 
-	protoReader := protoio.NewDelimitedReader(c.bufConnReader, c._maxPacketMsgSize)
+	protoReader := protoio.NewDelimitedReader(c.bufConnReader, c._maxRecvPacketMsgSize)
 
 FOR_LOOP:
 	for {
@@ -715,12 +724,12 @@ func (c *MConnection) stopPongTimer() {
 	}
 }
 
-// maxPacketMsgSize returns a maximum size of PacketMsg
-func (c *MConnection) maxPacketMsgSize() int {
+// packetMsgSize returns the encoded size of a PacketMsg carrying payloadSize bytes.
+func packetMsgSize(payloadSize int) int {
 	bz, err := proto.Marshal(mustWrapPacket(&tmp2p.PacketMsg{
 		ChannelID: 0x01,
 		EOF:       true,
-		Data:      make([]byte, c.config.MaxPacketMsgPayloadSize),
+		Data:      make([]byte, payloadSize),
 	}))
 	if err != nil {
 		panic(err)
