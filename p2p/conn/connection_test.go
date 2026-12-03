@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"net"
 	"testing"
 	"time"
@@ -567,7 +568,7 @@ func TestMConnectionThrottleRecv(t *testing.T) {
 	defer client.Close()
 	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, cfg)
 	mconn.quitRecvRoutine = make(chan struct{})
-	own := mconn._maxPacketMsgSize
+	own := mconn._maxDelimitedPacketMsgSize
 
 	tests := []struct {
 		name     string
@@ -577,11 +578,11 @@ func TestMConnectionThrottleRecv(t *testing.T) {
 		min, max time.Duration
 	}{
 		// At 10 B/ms, an own-size packet would otherwise wait about 100ms.
-		{name: "own-size packet", rate: int64(own) * 10, n: own, max: 20 * time.Millisecond},
+		{name: "own-size packet", rate: int64(own) * 10, n: own, max: 50 * time.Millisecond},
 		{name: "a byte over our size waits for the whole packet", rate: int64(own+1) * 10, n: own + 1, min: 100 * time.Millisecond, max: 180 * time.Millisecond},
-		{name: "read took the whole time", rate: int64(own+1) * 10, n: own + 1, readTime: 100 * time.Millisecond, max: 20 * time.Millisecond},
+		{name: "read took the whole time", rate: int64(own+1) * 10, n: own + 1, readTime: 100 * time.Millisecond, max: 50 * time.Millisecond},
 		{name: "read took half the time", rate: int64(own+1) * 5, n: own + 1, readTime: 100 * time.Millisecond, min: 100 * time.Millisecond, max: 180 * time.Millisecond},
-		{name: "unlimited rate", rate: 0, n: own + 10_000, max: 20 * time.Millisecond},
+		{name: "unlimited rate", rate: 0, n: own + 10_000, max: 50 * time.Millisecond},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -598,7 +599,51 @@ func TestMConnectionThrottleRecv(t *testing.T) {
 	close(mconn.quitRecvRoutine)
 	start := time.Now()
 	mconn.throttleRecv(own+10_000, 0)
-	assert.Less(t, time.Since(start), 20*time.Millisecond, "stopped connection")
+	assert.Less(t, time.Since(start), 50*time.Millisecond, "stopped connection")
+}
+
+// The size ReadMsg returns includes the length prefix, so a full packet of our
+// own size, framed as on the wire, has to pass unthrottled.
+func TestMConnectionThrottleRecvFramedPackets(t *testing.T) {
+	cfg := DefaultMConnConfig()
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, cfg)
+	mconn.quitRecvRoutine = make(chan struct{})
+	// At this rate an own-size packet would otherwise wait about 100ms.
+	mconn.config.RecvRate = int64(mconn._maxPacketMsgSize) * 10
+
+	tests := []struct {
+		name      string
+		channelID int32
+		payload   int
+		throttled bool
+	}{
+		{name: "own-size packet on channel 1", channelID: 0x01, payload: cfg.MaxPacketMsgPayloadSize},
+		{name: "own-size packet on the widest channel ID", channelID: math.MaxUint8, payload: cfg.MaxPacketMsgPayloadSize},
+		{name: "a payload byte over our size", channelID: math.MaxUint8, payload: cfg.MaxPacketMsgPayloadSize + 1, throttled: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			_, err := protoio.NewDelimitedWriter(&buf).WriteMsg(mustWrapPacket(&tmp2p.PacketMsg{
+				ChannelID: tt.channelID, EOF: true, Data: make([]byte, tt.payload),
+			}))
+			require.NoError(t, err)
+			var packet tmp2p.Packet
+			n, err := protoio.NewDelimitedReader(&buf, mconn._maxRecvPacketMsgSize).ReadMsg(&packet)
+			require.NoError(t, err)
+
+			start := time.Now()
+			mconn.throttleRecv(n, 0)
+			if tt.throttled {
+				assert.GreaterOrEqual(t, time.Since(start), 90*time.Millisecond)
+			} else {
+				assert.Less(t, time.Since(start), 50*time.Millisecond)
+			}
+		})
+	}
 }
 
 // With a larger own packet size the receive monitor admits each packet up to

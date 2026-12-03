@@ -2,6 +2,7 @@ package conn
 
 import (
 	"bufio"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -131,6 +132,8 @@ type MConnection struct {
 
 	_maxPacketMsgSize     int
 	_maxRecvPacketMsgSize int
+	// ReadMsg counts the length prefix, so our own packets read up to this.
+	_maxDelimitedPacketMsgSize int
 }
 
 // MConnConfig is a MConnection configuration.
@@ -225,6 +228,7 @@ func NewMConnectionWithConfig(
 	// packetMsgSize() is a bit heavy, so call just once
 	mconn._maxPacketMsgSize = packetMsgSize(config.MaxPacketMsgPayloadSize)
 	mconn._maxRecvPacketMsgSize = packetMsgSize(maxRecvPayloadSize(config))
+	mconn._maxDelimitedPacketMsgSize = mconn._maxPacketMsgSize + len(binary.AppendUvarint(nil, uint64(mconn._maxPacketMsgSize)))
 
 	return mconn
 }
@@ -734,7 +738,7 @@ func (c *MConnection) stopPongTimer() {
 // packets no larger than the ones we send.
 func (c *MConnection) throttleRecv(n int, readTime time.Duration) {
 	rate := atomic.LoadInt64(&c.config.RecvRate)
-	if n <= c._maxPacketMsgSize || rate <= 0 {
+	if n <= c._maxDelimitedPacketMsgSize || rate <= 0 {
 		return
 	}
 	// A timer with a non-positive duration fires at once.
