@@ -44,7 +44,13 @@ func (c *MConnection) throttleRecv(n int, readStart time.Time) bool {
 	defer t.Stop()
 	select {
 	case <-t.C:
-		return true
+		// select picks at random when the stop and the timer are both ready
+		select {
+		case <-c.quitRecvRoutine:
+			return false
+		default:
+			return true
+		}
 	case <-c.quitRecvRoutine:
 		return false
 	}
