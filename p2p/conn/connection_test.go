@@ -1062,7 +1062,7 @@ func TestMConnectionRecvPausedSoFarNeverDecreases(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		require.True(t, mconn.throttleRecv(100_000, time.Now())) // spend the burst
+		assert.True(t, mconn.throttleRecv(100_000, time.Now())) // spend the burst
 		for i := 0; i < 300; i++ {
 			mconn.throttleRecv(500, time.Now()) // a 0.5ms hold each
 		}
