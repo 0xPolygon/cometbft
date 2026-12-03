@@ -467,8 +467,15 @@ func TestSwitchStopPeerForError(t *testing.T) {
 	assert.EqualValues(t, 0, peersMetricValue())
 }
 
+// redialImmediately turns off the short-lived connection delay, for tests that
+// drop a peer right after connecting and expect the plain reconnect schedule.
+func redialImmediately(sw *Switch) {
+	sw.shortLived = newShortLivedConns(0, 0)
+}
+
 func TestSwitchReconnectsToOutboundPersistentPeer(t *testing.T) {
 	sw := MakeSwitch(cfg, 1, initSwitchFunc)
+	redialImmediately(sw)
 	err := sw.Start()
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -519,6 +526,7 @@ func TestSwitchReconnectsToOutboundPersistentPeer(t *testing.T) {
 
 func TestSwitchReconnectsToInboundPersistentPeer(t *testing.T) {
 	sw := MakeSwitch(cfg, 1, initSwitchFunc)
+	redialImmediately(sw)
 	err := sw.Start()
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -1026,6 +1034,7 @@ func TestSwitchClassifiesOutboundPersistentPeerDialedAtAnotherAddress(t *testing
 // recognizes it by node ID and redials the configured address instead.
 func TestSwitchReconnectsInboundPersistentPeerReportingAnotherAddress(t *testing.T) {
 	sw := MakeSwitch(cfg, 1, initSwitchFunc)
+	redialImmediately(sw)
 	require.NoError(t, sw.Start())
 	t.Cleanup(func() {
 		if err := sw.Stop(); err != nil {
