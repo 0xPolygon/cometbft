@@ -140,8 +140,9 @@ type MConnection struct {
 	// recvRoutine writes them; sendRoutine reads them for the pong deadline.
 	recvPaused     atomic.Int64
 	recvPauseStart atomic.Int64
-	// pongPausedAt is recvPausedSoFar when the pong timer was last armed.
-	// Only sendRoutine touches it.
+	// pongArmedAt is when the last ping's pong timer was armed, and
+	// pongPausedAt recvPausedSoFar at that time. Only sendRoutine touches them.
+	pongArmedAt  time.Time
 	pongPausedAt time.Duration
 }
 
@@ -496,7 +497,7 @@ FOR_LOOP:
 			case !timeout:
 				c.stopPongTimer()
 			case c.extendPongTimer():
-				c.Logger.Debug("Pong timer extended by receive throttling")
+				c.Logger.Debug("Pong not late yet, timer re-armed")
 			default:
 				c.Logger.Debug("Pong timeout")
 				err = errors.New("pong timeout")

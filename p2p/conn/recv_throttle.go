@@ -62,6 +62,7 @@ func (c *MConnection) recvPausedSoFar() time.Duration {
 // timer still pending for an earlier ping.
 func (c *MConnection) startPongTimer() {
 	c.stopPongTimer()
+	c.pongArmedAt = time.Now()
 	c.pongPausedAt = c.recvPausedSoFar()
 	c.armPongTimer(c.config.PongTimeout)
 }
@@ -75,16 +76,22 @@ func (c *MConnection) armPongTimer(d time.Duration) {
 	})
 }
 
-// extendPongTimer gives the peer back the time throttleRecv held reception
-// since the timer was armed: a pong queued behind throttled bytes isn't late.
-// It re-arms the timer for that time and reports whether there was any.
+// extendPongTimer handles a pong timer's signal and reports whether the peer
+// isn't late after all. Time throttleRecv held reception since the ping
+// doesn't count: a pong queued behind throttled bytes isn't late, so the timer
+// is re-armed for what's left of PongTimeout. Checking the deadline rather than
+// trusting the signal also covers a timer that fired just before a pong
+// stopped it or a new ping replaced it.
 func (c *MConnection) extendPongTimer() bool {
-	paused := c.recvPausedSoFar()
-	extra := paused - c.pongPausedAt
-	if extra <= 0 {
+	if c.pongTimer == nil {
+		return true
+	}
+	held := c.recvPausedSoFar() - c.pongPausedAt
+	left := c.config.PongTimeout - (time.Since(c.pongArmedAt) - held)
+	if left <= 0 {
 		return false
 	}
-	c.pongPausedAt = paused
-	c.armPongTimer(extra)
+	c.stopPongTimer()
+	c.armPongTimer(left)
 	return true
 }

@@ -1013,6 +1013,9 @@ func TestMConnectionRecvPausedSoFar(t *testing.T) {
 	mconn.config.RecvRate = 1000
 
 	require.Zero(t, mconn.recvPausedSoFar())
+	require.True(t, mconn.throttleRecv(50, time.Now())) // within the burst
+	require.Zero(t, mconn.recvPausedSoFar(), "no wait, no hold")
+	mconn.recvDue = time.Time{}
 	require.True(t, mconn.throttleRecv(200, time.Now())) // 200ms, less the 100ms burst
 	paused := mconn.recvPausedSoFar()
 	assert.GreaterOrEqual(t, paused, 90*time.Millisecond)
@@ -1058,4 +1061,20 @@ func TestMConnectionExtendPongTimer(t *testing.T) {
 	mconn.startPongTimer()
 	require.True(t, fired(time.Second))
 	require.False(t, fired(100*time.Millisecond), "a new ping replaces the pending timer")
+
+	// A timer can fire just before a new ping replaces it, leaving its signal
+	// queued for the new ping's timer.
+	mconn.startPongTimer()
+	pending := mconn.pongTimer
+	start = time.Now()
+	require.True(t, mconn.extendPongTimer(), "a replaced timer's signal doesn't end the new ping's wait")
+	require.False(t, pending.Stop(), "the re-armed timer replaces the pending one")
+	require.True(t, fired(time.Second))
+	assert.GreaterOrEqual(t, time.Since(start), 40*time.Millisecond)
+	require.False(t, mconn.extendPongTimer())
+
+	mconn.startPongTimer()
+	time.Sleep(60 * time.Millisecond)
+	mconn.stopPongTimer() // the pong arrived as the timer fired
+	require.True(t, mconn.extendPongTimer(), "no ping is waiting for a pong")
 }
