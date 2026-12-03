@@ -184,22 +184,25 @@ func assertMsgReceivedWithTimeout(
 	timeout time.Duration,
 ) {
 	ticker := time.NewTicker(checkPeriod)
+	defer ticker.Stop()
+	deadline := time.After(timeout)
 	for {
 		select {
 		case <-ticker.C:
 			msgs := reactor.getMsgs(channel)
+			if len(msgs) == 0 {
+				continue
+			}
 			expectedBytes, err := proto.Marshal(msgs[0].Contents)
 			require.NoError(t, err)
 			gotBytes, err := proto.Marshal(msg)
 			require.NoError(t, err)
-			if len(msgs) > 0 {
-				if !bytes.Equal(expectedBytes, gotBytes) {
-					t.Fatalf("Unexpected message bytes. Wanted: %X, Got: %X", msg, msgs[0].Counter)
-				}
-				return
+			if !bytes.Equal(expectedBytes, gotBytes) {
+				t.Fatalf("Unexpected message bytes. Wanted: %X, Got: %X", msg, msgs[0].Counter)
 			}
+			return
 
-		case <-time.After(timeout):
+		case <-deadline:
 			t.Fatalf("Expected to have received 1 message in channel #%v, got zero", channel)
 		}
 	}
