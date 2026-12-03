@@ -1641,7 +1641,7 @@ func (p *sendRecorder) TrySend(e Envelope) bool {
 }
 
 func TestSwitchTryBroadcastDoesNotWaitForFullQueues(t *testing.T) {
-	sw := MakeSwitch(cfg, 1, initSwitchFunc)
+	sw := NewSwitch(cfg, nil)
 	blocked := make(chan struct{})
 	t.Cleanup(func() { close(blocked) })
 	tried := make(chan Envelope, 2)

@@ -313,7 +313,7 @@ func (sw *Switch) Broadcast(e Envelope) chan bool {
 
 // TryBroadcast runs a go routine for each attempted send. If the send queue of
 // the destination channel and peer is full, the message is dropped for that
-// peer; use Broadcast when every peer must receive it.
+// peer. Broadcast instead waits up to the send timeout for queue capacity.
 //
 // NOTE: TryBroadcast uses goroutines, so order of broadcast may not be preserved.
 func (sw *Switch) TryBroadcast(e Envelope) {
