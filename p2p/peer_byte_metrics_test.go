@@ -200,20 +200,30 @@ func TestSwitchPeerByteMetrics(t *testing.T) {
 
 	sendKey := "peer_id," + string(sw2.NodeInfo().ID()) + ",chID,0x1"
 	recvKey := "peer_id," + string(sw1.NodeInfo().ID()) + ",chID,0x1"
-	require.Eventually(t, func() bool {
+	// A peer flushes its own counters before the shared message-type ones, so
+	// wait for all four.
+	const typeKey = "message_type,p2p_PexAddrs"
+	snapshot := func() (float64, float64, float64, float64) {
 		sent, _ := r1.peerSend.snapshot()
 		recv, _ := r2.peerRecv.snapshot()
-		return sent[sendKey] == size && recv[recvKey] == size
+		msgSent, _ := r1.msgSend.snapshot()
+		msgRecv, _ := r2.msgRecv.snapshot()
+		return sent[sendKey], recv[recvKey], msgSent[typeKey], msgRecv[typeKey]
+	}
+	require.Eventually(t, func() bool {
+		sent, recv, msgSent, msgRecv := snapshot()
+		return sent == size && recv == size && msgSent == size && msgRecv == size
 	}, 5*time.Second, 10*time.Millisecond)
 
-	msgSent, _ := r1.msgSend.snapshot()
-	msgRecv, _ := r2.msgRecv.snapshot()
-	require.Equal(t, size, msgSent["message_type,p2p_PexAddrs"])
-	require.Equal(t, size, msgRecv["message_type,p2p_PexAddrs"])
+	sent, recv, msgSent, msgRecv := snapshot()
+	require.Equal(t, []float64{size, size, size, size}, []float64{sent, recv, msgSent, msgRecv})
 }
 
+// PrometheusMetrics registers on the default registry, so -count>1 must reuse it.
+var benchMetrics = sync.OnceValue(func() *Metrics { return PrometheusMetrics("bench") })
+
 func BenchmarkPeerByteMetrics(b *testing.B) {
-	m := PrometheusMetrics("bench")
+	m := benchMetrics()
 	mlc := newMetricsLabelCache()
 	msg := &p2pproto.PexAddrs{}
 	var c peerByteCounters
