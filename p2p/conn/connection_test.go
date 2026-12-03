@@ -977,7 +977,7 @@ func TestMConnectionPongTimeoutExcludesReceiveThrottling(t *testing.T) {
 					if _, err := w.WriteMsg(mustWrapPacket(&tmp2p.PacketPong{})); err != nil {
 						return
 					}
-					time.Sleep(30 * time.Millisecond)
+					time.Sleep(10 * time.Millisecond)
 				}
 			}()
 
@@ -1020,9 +1020,64 @@ func TestMConnectionRecvPausedSoFar(t *testing.T) {
 	paused := mconn.recvPausedSoFar()
 	assert.GreaterOrEqual(t, paused, 90*time.Millisecond)
 	assert.Less(t, paused, 180*time.Millisecond)
-	assert.Zero(t, mconn.recvPauseStart.Load(), "no hold in progress")
+	assert.True(t, mconn.recvPauseStart.IsZero(), "no hold in progress")
 	time.Sleep(50 * time.Millisecond)
 	assert.Equal(t, paused, mconn.recvPausedSoFar(), "time after the hold isn't counted")
+}
+
+func TestMConnectionPongDeadlineSurvivesLaterPings(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	cfg := DefaultMConnConfig()
+	cfg.PongTimeout = 50 * time.Millisecond
+	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, cfg)
+	mconn.pongTimeoutCh = make(chan bool, 1)
+	defer mconn.stopPongTimer()
+
+	// Each cycle holds reception for most of it and sends another ping, but
+	// reception resumes in between, so a peer that never pongs runs out of time.
+	mconn.startPongTimer()
+	timedOut := false
+	for i := 0; i < 20 && !timedOut; i++ {
+		mconn.recvPauseMtx.Lock()
+		mconn.recvPaused += 30 * time.Millisecond
+		mconn.recvPauseMtx.Unlock()
+		time.Sleep(40 * time.Millisecond)
+		mconn.startPongTimer()
+		timedOut = !mconn.extendPongTimer()
+	}
+	require.True(t, timedOut, "intermittent holds kept a silent peer connected")
+}
+
+func TestMConnectionRecvPausedSoFarNeverDecreases(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, DefaultMConnConfig())
+	mconn.quitRecvRoutine = make(chan struct{})
+	mconn.config.RecvRate = 1_000_000
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		require.True(t, mconn.throttleRecv(100_000, time.Now())) // spend the burst
+		for i := 0; i < 300; i++ {
+			mconn.throttleRecv(500, time.Now()) // a 0.5ms hold each
+		}
+	}()
+	var last time.Duration
+	for {
+		select {
+		case <-done:
+			require.Positive(t, last)
+			return
+		default:
+		}
+		paused := mconn.recvPausedSoFar()
+		require.GreaterOrEqual(t, paused, last, "a hold ending was missed by the sample")
+		last = paused
+	}
 }
 
 func TestMConnectionExtendPongTimer(t *testing.T) {
@@ -1047,27 +1102,38 @@ func TestMConnectionExtendPongTimer(t *testing.T) {
 	mconn.startPongTimer()
 	require.True(t, fired(time.Second))
 	require.False(t, mconn.extendPongTimer(), "nothing was held: a real timeout")
+	mconn.stopPongTimer() // the connection would close here
 
 	mconn.startPongTimer()
-	mconn.recvPaused.Add(int64(80 * time.Millisecond))
+	mconn.recvPaused += 80 * time.Millisecond
 	require.True(t, fired(time.Second))
 	start := time.Now()
 	require.True(t, mconn.extendPongTimer())
 	require.True(t, fired(time.Second), "the extended timer fires again")
 	assert.GreaterOrEqual(t, time.Since(start), 70*time.Millisecond)
 	require.False(t, mconn.extendPongTimer(), "no new hold since the extension")
+	mconn.stopPongTimer() // the connection would close here
 
-	mconn.startPongTimer()
-	mconn.startPongTimer()
-	require.True(t, fired(time.Second))
-	require.False(t, fired(100*time.Millisecond), "a new ping replaces the pending timer")
-
-	// A timer can fire just before a new ping replaces it, leaving its signal
-	// queued for the new ping's timer.
 	mconn.startPongTimer()
 	pending := mconn.pongTimer
+	armedAt := mconn.pongArmedAt
+	time.Sleep(20 * time.Millisecond)
+	mconn.startPongTimer()
+	require.Same(t, pending, mconn.pongTimer, "a new ping keeps the earlier ping's timer")
+	require.Equal(t, armedAt, mconn.pongArmedAt)
+	require.True(t, fired(time.Second))
+	require.False(t, mconn.extendPongTimer(), "the earlier ping's deadline passed")
+	mconn.stopPongTimer() // the connection would close here
+
+	// A timer can fire just before a pong stops it, leaving its signal queued
+	// for the next ping's timer.
+	mconn.startPongTimer()
+	require.True(t, fired(time.Second))
+	mconn.stopPongTimer()
+	mconn.startPongTimer()
+	pending = mconn.pongTimer
 	start = time.Now()
-	require.True(t, mconn.extendPongTimer(), "a replaced timer's signal doesn't end the new ping's wait")
+	require.True(t, mconn.extendPongTimer(), "an answered ping's signal doesn't end the next ping's wait")
 	require.False(t, pending.Stop(), "the re-armed timer replaces the pending one")
 	require.True(t, fired(time.Second))
 	assert.GreaterOrEqual(t, time.Since(start), 40*time.Millisecond)

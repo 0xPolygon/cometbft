@@ -31,11 +31,14 @@ func (c *MConnection) throttleRecv(n int, readStart time.Time) bool {
 		return true
 	}
 
-	start := time.Now()
-	c.recvPauseStart.Store(start.UnixNano())
+	c.recvPauseMtx.Lock()
+	c.recvPauseStart = time.Now()
+	c.recvPauseMtx.Unlock()
 	defer func() {
-		c.recvPaused.Add(int64(time.Since(start)))
-		c.recvPauseStart.Store(0)
+		c.recvPauseMtx.Lock()
+		c.recvPaused += time.Since(c.recvPauseStart)
+		c.recvPauseStart = time.Time{}
+		c.recvPauseMtx.Unlock()
 	}()
 	t := time.NewTimer(wait)
 	defer t.Stop()
@@ -48,20 +51,25 @@ func (c *MConnection) throttleRecv(n int, readStart time.Time) bool {
 }
 
 // recvPausedSoFar is the total time throttleRecv has held reception, including
-// a hold still in progress. A read that races with the end of a hold can count
-// that hold twice, which only extends a pong deadline a little further.
+// a hold still in progress.
 func (c *MConnection) recvPausedSoFar() time.Duration {
-	paused := time.Duration(c.recvPaused.Load())
-	if start := c.recvPauseStart.Load(); start != 0 {
-		paused += time.Since(time.Unix(0, start))
+	c.recvPauseMtx.Lock()
+	defer c.recvPauseMtx.Unlock()
+	paused := c.recvPaused
+	if !c.recvPauseStart.IsZero() {
+		paused += time.Since(c.recvPauseStart)
 	}
 	return paused
 }
 
-// startPongTimer arms the pong timeout for a ping just sent, replacing any
-// timer still pending for an earlier ping.
+// startPongTimer arms the pong timeout for a ping just sent. A timer still
+// pending for an earlier ping is kept: the peer owes a pong since then, and
+// restarting the wait on every ping would let holds that push the deadline past
+// the next ping keep a silent peer connected.
 func (c *MConnection) startPongTimer() {
-	c.stopPongTimer()
+	if c.pongTimer != nil {
+		return
+	}
 	c.pongArmedAt = time.Now()
 	c.pongPausedAt = c.recvPausedSoFar()
 	c.armPongTimer(c.config.PongTimeout)
@@ -81,7 +89,7 @@ func (c *MConnection) armPongTimer(d time.Duration) {
 // doesn't count: a pong queued behind throttled bytes isn't late, so the timer
 // is re-armed for what's left of PongTimeout. Checking the deadline rather than
 // trusting the signal also covers a timer that fired just before a pong
-// stopped it or a new ping replaced it.
+// stopped it.
 func (c *MConnection) extendPongTimer() bool {
 	if c.pongTimer == nil {
 		return true

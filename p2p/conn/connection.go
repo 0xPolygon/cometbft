@@ -136,12 +136,15 @@ type MConnection struct {
 	// RecvRate. Only recvRoutine touches it.
 	recvDue time.Time
 	// recvPaused is the total time throttleRecv has held reception, and
-	// recvPauseStart the start of the current hold (unix ns, 0 if none).
-	// recvRoutine writes them; sendRoutine reads them for the pong deadline.
-	recvPaused     atomic.Int64
-	recvPauseStart atomic.Int64
-	// pongArmedAt is when the last ping's pong timer was armed, and
-	// pongPausedAt recvPausedSoFar at that time. Only sendRoutine touches them.
+	// recvPauseStart the start of the current hold (zero if none). recvRoutine
+	// writes them; sendRoutine reads them for the pong deadline. One mutex
+	// guards both so a read never sees a hold in both or neither.
+	recvPauseMtx   sync.Mutex
+	recvPaused     time.Duration
+	recvPauseStart time.Time
+	// pongArmedAt is when the oldest unanswered ping's pong timer was armed,
+	// and pongPausedAt recvPausedSoFar at that time. Only sendRoutine touches
+	// them.
 	pongArmedAt  time.Time
 	pongPausedAt time.Duration
 }
