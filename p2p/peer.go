@@ -125,6 +125,7 @@ type peer struct {
 	metrics       *Metrics
 	metricsTicker *time.Ticker
 	mlc           *metricsLabelCache
+	bytes         peerByteCounters
 
 	// When removal of a peer fails, we set this flag
 	removalAttemptFailed bool
@@ -280,7 +281,7 @@ func (p *peer) send(chID byte, msg proto.Message, sendFunc func(byte, []byte) bo
 	} else if !p.hasChannel(chID) {
 		return false
 	}
-	metricLabelValue := p.mlc.ValueToMetricLabel(msg)
+	msgType := p.mlc.messageType(msg)
 	if w, ok := msg.(Wrapper); ok {
 		msg = w.Wrap()
 	}
@@ -291,12 +292,9 @@ func (p *peer) send(chID byte, msg proto.Message, sendFunc func(byte, []byte) bo
 	}
 	res := sendFunc(chID, msgBytes)
 	if res {
-		labels := []string{
-			"peer_id", string(p.ID()),
-			"chID", fmt.Sprintf("%#x", chID),
-		}
-		p.metrics.PeerSendBytesTotal.With(labels...).Add(float64(len(msgBytes)))
-		p.metrics.MessageSendBytesTotal.With("message_type", metricLabelValue).Add(float64(len(msgBytes)))
+		n := uint64(len(msgBytes))
+		p.bytes.sent[chID].Add(n)
+		msgType.sent.Add(n)
 	}
 	return res
 }
@@ -411,10 +409,19 @@ func (p *peer) metricsReporter() {
 			}
 
 			p.metrics.PeerPendingSendBytes.With("peer_id", string(p.ID())).Set(sendQueueSize)
+			p.flushByteMetrics()
 		case <-p.Quit():
+			p.flushByteMetrics()
 			return
 		}
 	}
+}
+
+// flushByteMetrics also flushes the message-type counters shared with the
+// other peers, so they keep moving while any peer is connected.
+func (p *peer) flushByteMetrics() {
+	p.bytes.flush(p.metrics, p.ID())
+	p.mlc.flush(p.metrics)
 }
 
 //------------------------------------------------------------------
@@ -451,18 +458,15 @@ func createMConnection(
 		if err != nil {
 			panic(fmt.Errorf("unmarshaling message: %s into type: %s", err, reflect.TypeOf(mt)))
 		}
-		labels := []string{
-			"peer_id", string(p.ID()),
-			"chID", fmt.Sprintf("%#x", chID),
-		}
 		if w, ok := msg.(Unwrapper); ok {
 			msg, err = w.Unwrap()
 			if err != nil {
 				panic(fmt.Errorf("unwrapping message: %s", err))
 			}
 		}
-		p.metrics.PeerReceiveBytesTotal.With(labels...).Add(float64(len(msgBytes)))
-		p.metrics.MessageReceiveBytesTotal.With("message_type", p.mlc.ValueToMetricLabel(msg)).Add(float64(len(msgBytes)))
+		n := uint64(len(msgBytes))
+		p.bytes.recv[chID].Add(n)
+		p.mlc.messageType(msg).recv.Add(n)
 		reactor.Receive(Envelope{
 			ChannelID: chID,
 			Src:       p,

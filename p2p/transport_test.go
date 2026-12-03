@@ -212,7 +212,9 @@ func TestTransportMultiplexAcceptMultiple(t *testing.T) {
 
 	// Accept all peers.
 	for i := 0; i < cap(errc); i++ {
-		p, err := mt.Accept(peerConfig{})
+		// Started peers flush their byte metrics on stop, so they need what
+		// the switch always passes.
+		p, err := mt.Accept(peerConfig{mlc: newMetricsLabelCache(), metrics: NopMetrics()})
 		if err != nil {
 			t.Fatal(err)
 		}
