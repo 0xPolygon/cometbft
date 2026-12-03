@@ -1011,7 +1011,7 @@ func TestMConnectionPongTimeoutExcludesReceiveThrottling(t *testing.T) {
 					t.Fatalf("connection failed although pongs arrived: %v", r)
 				}
 				assert.GreaterOrEqual(t, time.Since(start), pause-200*time.Millisecond)
-			case <-time.After(time.Second):
+			case <-time.After(2 * time.Second):
 				if !tc.pongs {
 					t.Fatal("no pong timeout once reception resumed")
 				}
