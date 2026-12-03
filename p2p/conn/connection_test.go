@@ -2,6 +2,7 @@ package conn
 
 import (
 	"encoding/hex"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -516,16 +517,111 @@ func TestMConnectionReadErrorLongMessage(t *testing.T) {
 		assert.True(t, expectSend(chOnRcv), "msg of %d bytes", size)
 	}
 
-	// send msg thats too long
+	// send msg thats too long; the reader's limit fits it on channel 0x01, so
+	// the write goes through and the payload check drops the peer
 	packet := tmp2p.PacketMsg{
 		ChannelID: 0x01,
 		EOF:       true,
 		Data:      make([]byte, maxRecvPacketMsgPayloadSize+1),
 	}
 
-	_, err := protoWriter.WriteMsg(mustWrapPacket(&packet))
-	require.Error(t, err)
+	go func() { _, _ = protoWriter.WriteMsg(mustWrapPacket(&packet)) }()
 	assert.True(t, expectSend(chOnErr), "msg too long")
+}
+
+func TestMConnectionRecvPacketBoundsByChannel(t *testing.T) {
+	for _, chID := range []byte{0x01, 0x7f, 0x80, 0xff} {
+		t.Run(fmt.Sprintf("%#x", chID), func(t *testing.T) {
+			chOnErr := make(chan struct{}, 1)
+			chOnRcv := make(chan struct{}, 1)
+			server, client := NetPipe()
+			defer client.Close()
+			mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: chID, Priority: 1}},
+				func(byte, []byte) { chOnRcv <- struct{}{} },
+				func(any) { chOnErr <- struct{}{} },
+				DefaultMConnConfig())
+			mconn.SetLogger(log.TestingLogger())
+			require.NoError(t, mconn.Start())
+			defer mconn.Stop() //nolint:errcheck // ignore for tests
+
+			w := protoio.NewDelimitedWriter(client)
+			write := func(size int) {
+				go func() {
+					_, _ = w.WriteMsg(mustWrapPacket(&tmp2p.PacketMsg{ChannelID: int32(chID), EOF: true, Data: make([]byte, size)}))
+				}()
+			}
+
+			write(maxRecvPacketMsgPayloadSize)
+			require.True(t, expectSend(chOnRcv), "full packet on channel %#x", chID)
+			write(maxRecvPacketMsgPayloadSize + 1)
+			require.True(t, expectSend(chOnErr), "oversized packet on channel %#x", chID)
+		})
+	}
+}
+
+func TestMConnectionThrottleRecv(t *testing.T) {
+	cfg := DefaultMConnConfig()
+	cfg.RecvRate = 100_000
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, cfg)
+	mconn.quitRecvRoutine = make(chan struct{})
+
+	elapsed := func(n int) time.Duration {
+		start := time.Now()
+		mconn.throttleRecv(n)
+		return time.Since(start)
+	}
+
+	assert.Less(t, elapsed(mconn._maxPacketMsgSize), 20*time.Millisecond, "own-size packet")
+	// 10_000 excess bytes at 100_000 B/s
+	assert.GreaterOrEqual(t, elapsed(mconn._maxPacketMsgSize+10_000), 100*time.Millisecond)
+	mconn.config.RecvRate = 10
+	assert.GreaterOrEqual(t, elapsed(mconn._maxPacketMsgSize+1), 100*time.Millisecond, "a single excess byte")
+
+	mconn.config.RecvRate = 0
+	assert.Less(t, elapsed(mconn._maxPacketMsgSize+10_000), 20*time.Millisecond, "unlimited rate")
+
+	mconn.config.RecvRate = 1
+	close(mconn.quitRecvRoutine)
+	assert.Less(t, elapsed(mconn._maxPacketMsgSize+10_000), 20*time.Millisecond, "stopped connection")
+}
+
+func TestMConnectionLargePacketsKeepRecvRate(t *testing.T) {
+	const (
+		packets = 4
+		payload = 16 * 1024
+		rate    = 64 * 1024
+	)
+	cfg := DefaultMConnConfig()
+	cfg.RecvRate = rate
+	chOnRcv := make(chan struct{}, packets)
+	server, client := NetPipe()
+	defer client.Close()
+	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}},
+		func(byte, []byte) { chOnRcv <- struct{}{} }, func(any) {}, cfg)
+	mconn.SetLogger(log.TestingLogger())
+	require.NoError(t, mconn.Start())
+	defer mconn.Stop() //nolint:errcheck // ignore for tests
+
+	go func() {
+		w := protoio.NewDelimitedWriter(client)
+		for i := 0; i < packets; i++ {
+			if _, err := w.WriteMsg(mustWrapPacket(&tmp2p.PacketMsg{ChannelID: 0x01, EOF: true, Data: make([]byte, payload)})); err != nil {
+				return
+			}
+		}
+	}()
+
+	start := time.Now()
+	for i := 0; i < packets; i++ {
+		require.True(t, expectSend(chOnRcv))
+	}
+	// 64 KiB at 64 KiB/s, less the first packet that starts in an empty sample
+	// and the per-sample allowance: well over half a second. Reading one large
+	// packet per 100ms sample, as recvMonitor alone allows, takes about 0.3s.
+	assert.GreaterOrEqual(t, time.Since(start), 600*time.Millisecond)
 }
 
 func TestMConnectionPacketSizeBounds(t *testing.T) {

@@ -224,7 +224,7 @@ func NewMConnectionWithConfig(
 
 	// packetMsgSize() is a bit heavy, so call just once
 	mconn._maxPacketMsgSize = packetMsgSize(config.MaxPacketMsgPayloadSize)
-	mconn._maxRecvPacketMsgSize = packetMsgSize(max(config.MaxPacketMsgPayloadSize, maxRecvPacketMsgPayloadSize))
+	mconn._maxRecvPacketMsgSize = packetMsgSize(maxRecvPayloadSize(config))
 
 	return mconn
 }
@@ -659,6 +659,8 @@ FOR_LOOP:
 			break FOR_LOOP
 		}
 
+		c.throttleRecv(_n)
+
 		// Read more depending on packet type.
 		switch pkt := packet.Sum.(type) {
 		case *tmp2p.Packet_PacketPing:
@@ -724,10 +726,31 @@ func (c *MConnection) stopPongTimer() {
 	}
 }
 
-// packetMsgSize returns the encoded size of a PacketMsg carrying payloadSize bytes.
+// throttleRecv waits out the bytes a packet carried beyond our own packet
+// size at RecvRate. recvMonitor.Limit only lets a packet start once the
+// current sample has room, and drops a sample's excess when the next one
+// begins, so without this a peer sending larger packets than ours would
+// exceed RecvRate by that difference on every sample.
+func (c *MConnection) throttleRecv(n int) {
+	excess := n - c._maxPacketMsgSize
+	rate := atomic.LoadInt64(&c.config.RecvRate)
+	if excess < 1 || rate <= 0 {
+		return
+	}
+	t := time.NewTimer(time.Duration(int64(excess) * int64(time.Second) / rate))
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-c.quitRecvRoutine:
+	}
+}
+
+// packetMsgSize returns the encoded size of a full PacketMsg carrying
+// payloadSize bytes on the channel ID with the widest encoding: IDs from 0x80
+// take a second varint byte.
 func packetMsgSize(payloadSize int) int {
 	bz, err := proto.Marshal(mustWrapPacket(&tmp2p.PacketMsg{
-		ChannelID: 0x01,
+		ChannelID: math.MaxUint8,
 		EOF:       true,
 		Data:      make([]byte, payloadSize),
 	}))
@@ -809,6 +832,7 @@ type Channel struct {
 	recentlySent  int64 // exponential moving average
 
 	maxPacketMsgPayloadSize int
+	maxRecvPayloadSize      int
 
 	Logger log.Logger
 }
@@ -824,7 +848,12 @@ func newChannel(conn *MConnection, desc ChannelDescriptor) *Channel {
 		sendQueue:               make(chan outboundMessage, desc.SendQueueCapacity),
 		recving:                 make([]byte, 0, desc.RecvBufferCapacity),
 		maxPacketMsgPayloadSize: conn.config.MaxPacketMsgPayloadSize,
+		maxRecvPayloadSize:      maxRecvPayloadSize(conn.config),
 	}
+}
+
+func maxRecvPayloadSize(config MConnConfig) int {
+	return max(config.MaxPacketMsgPayloadSize, maxRecvPacketMsgPayloadSize)
 }
 
 func (ch *Channel) SetLogger(l log.Logger) {
@@ -921,6 +950,11 @@ func (ch *Channel) writePacketMsgTo(w protoio.Writer) (n int, err error) {
 // Not goroutine-safe
 func (ch *Channel) recvPacketMsg(packet tmp2p.PacketMsg) ([]byte, error) {
 	ch.Logger.Debug("Read PacketMsg", "conn", ch.conn, "packet", packet)
+	// The reader's size limit assumes the widest channel ID encoding, so a
+	// packet on a low channel ID could carry a byte more without this.
+	if len(packet.Data) > ch.maxRecvPayloadSize {
+		return nil, fmt.Errorf("received packet payload exceeds the limit: %v > %v", len(packet.Data), ch.maxRecvPayloadSize)
+	}
 	recvCap, recvReceived := ch.desc.RecvMessageCapacity, len(ch.recving)+len(packet.Data)
 	if recvCap < recvReceived {
 		return nil, fmt.Errorf("received message exceeds available capacity: %v < %v", recvCap, recvReceived)
