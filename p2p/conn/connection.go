@@ -28,6 +28,13 @@ import (
 const (
 	defaultMaxPacketMsgPayloadSize = 1024
 
+	// maxRecvPacketMsgPayloadSize is the largest packet payload accepted from a
+	// peer when our own max_packet_msg_payload_size is smaller. The setting only
+	// shapes how we split messages when sending, so a peer configured with a
+	// larger value is otherwise dropped on its first full packet. Reassembled
+	// messages stay bounded by each channel's RecvMessageCapacity.
+	maxRecvPacketMsgPayloadSize = 64 * 1024
+
 	numBatchPacketMsgs = 10
 	minReadBufferSize  = 1024
 	minWriteBufferSize = 65536
@@ -116,13 +123,31 @@ type MConnection struct {
 
 	// close conn if pong is not received in pongTimeout
 	pongTimer     *time.Timer
-	pongTimeoutCh chan bool // true - timeout, false - peer sent pong
+	pongTimeoutCh chan bool     // a pong timer fired
+	pongRecvCh    chan struct{} // the peer sent a pong
 
 	chStatsTimer *time.Ticker // update channel stats periodically
 
 	created time.Time // time of creation
 
-	_maxPacketMsgSize int
+	_maxPacketMsgSize     int
+	_maxRecvPacketMsgSize int
+
+	// recvDue is when the bytes read so far would have finished arriving at
+	// RecvRate. Only recvRoutine touches it.
+	recvDue time.Time
+	// recvPaused is the total time throttleRecv has held reception, and
+	// recvPauseStart the start of the current hold (zero if none). recvRoutine
+	// writes them; sendRoutine reads them for the pong deadline. One mutex
+	// guards both so a read never sees a hold in both or neither.
+	recvPauseMtx   sync.Mutex
+	recvPaused     time.Duration
+	recvPauseStart time.Time
+	// pongArmedAt is when the oldest unanswered ping's pong timer was armed,
+	// and pongPausedAt recvPausedSoFar at that time. Only sendRoutine touches
+	// them.
+	pongArmedAt  time.Time
+	pongPausedAt time.Duration
 }
 
 // MConnConfig is a MConnection configuration.
@@ -214,8 +239,9 @@ func NewMConnectionWithConfig(
 
 	mconn.BaseService = *service.NewBaseService(nil, "MConnection", mconn)
 
-	// maxPacketMsgSize() is a bit heavy, so call just once
-	mconn._maxPacketMsgSize = mconn.maxPacketMsgSize()
+	// packetMsgSize() is a bit heavy, so call just once
+	mconn._maxPacketMsgSize = packetMsgSize(config.MaxPacketMsgPayloadSize)
+	mconn._maxRecvPacketMsgSize = packetMsgSize(maxRecvPayloadSize(config))
 
 	return mconn
 }
@@ -235,6 +261,7 @@ func (c *MConnection) OnStart() error {
 	c.flushTimer = timer.NewThrottleTimer("flush", c.config.FlushThrottle)
 	c.pingTimer = time.NewTicker(c.config.PingInterval)
 	c.pongTimeoutCh = make(chan bool, 1)
+	c.pongRecvCh = make(chan struct{}, 1)
 	c.chStatsTimer = time.NewTicker(updateStats)
 	c.quitSendRoutine = make(chan struct{})
 	c.doneSendRoutine = make(chan struct{})
@@ -460,6 +487,13 @@ FOR_LOOP:
 				channel.updateStats()
 			}
 		case <-c.pingTimer.C:
+			if c.pongTimer != nil {
+				// The last ping is unanswered and its deadline still runs.
+				// Peers coalesce pong replies, so a second ping could share
+				// its pong and leave one of them waiting for a reply that
+				// never comes.
+				break SELECTION
+			}
 			c.Logger.Debug("Send Ping")
 			_n, err = protoWriter.WriteMsg(mustWrapPacket(&tmp2p.PacketPing{}))
 			if err != nil {
@@ -468,19 +502,14 @@ FOR_LOOP:
 			}
 			c.sendMonitor.Update(_n)
 			c.Logger.Debug("Starting pong timer", "dur", c.config.PongTimeout)
-			c.pongTimer = time.AfterFunc(c.config.PongTimeout, func() {
-				select {
-				case c.pongTimeoutCh <- true:
-				default:
-				}
-			})
+			c.startPongTimer()
 			c.flush()
-		case timeout := <-c.pongTimeoutCh:
-			if timeout {
+		case <-c.pongRecvCh:
+			c.stopPongTimer()
+		case <-c.pongTimeoutCh:
+			if !c.extendPongTimer() {
 				c.Logger.Debug("Pong timeout")
 				err = errors.New("pong timeout")
-			} else {
-				c.stopPongTimer()
 			}
 		case <-c.pong:
 			c.Logger.Debug("Send Pong")
@@ -604,13 +633,10 @@ func (c *MConnection) sendPacketMsgOnChannel(w protoio.Writer, sendChannel *Chan
 func (c *MConnection) recvRoutine() {
 	defer c._recover()
 
-	protoReader := protoio.NewDelimitedReader(c.bufConnReader, c._maxPacketMsgSize)
+	protoReader := protoio.NewDelimitedReader(c.bufConnReader, c._maxRecvPacketMsgSize)
 
 FOR_LOOP:
 	for {
-		// Block until .recvMonitor says we can read.
-		c.recvMonitor.Limit(c._maxPacketMsgSize, atomic.LoadInt64(&c.config.RecvRate), true)
-
 		// Peek into bufConnReader for debugging
 		/*
 			if numBytes := c.bufConnReader.Buffered(); numBytes > 0 {
@@ -628,6 +654,7 @@ FOR_LOOP:
 		// Read packet type
 		var packet tmp2p.Packet
 
+		readStart := time.Now()
 		_n, err := protoReader.ReadMsg(&packet)
 		c.recvMonitor.Update(_n)
 		if err != nil {
@@ -650,6 +677,10 @@ FOR_LOOP:
 			break FOR_LOOP
 		}
 
+		if !c.throttleRecv(_n, readStart) {
+			break FOR_LOOP
+		}
+
 		// Read more depending on packet type.
 		switch pkt := packet.Sum.(type) {
 		case *tmp2p.Packet_PacketPing:
@@ -663,11 +694,7 @@ FOR_LOOP:
 			}
 		case *tmp2p.Packet_PacketPong:
 			c.Logger.Debug("Receive Pong")
-			select {
-			case c.pongTimeoutCh <- false:
-			default:
-				// never block
-			}
+			c.receivedPong()
 		case *tmp2p.Packet_PacketMsg:
 			channelID := byte(pkt.PacketMsg.ChannelID)
 			channel, ok := c.channelsIdx[channelID]
@@ -715,12 +742,14 @@ func (c *MConnection) stopPongTimer() {
 	}
 }
 
-// maxPacketMsgSize returns a maximum size of PacketMsg
-func (c *MConnection) maxPacketMsgSize() int {
+// packetMsgSize returns the encoded size of a full PacketMsg carrying
+// payloadSize bytes on the channel ID with the widest encoding: IDs from 0x80
+// take a second varint byte.
+func packetMsgSize(payloadSize int) int {
 	bz, err := proto.Marshal(mustWrapPacket(&tmp2p.PacketMsg{
-		ChannelID: 0x01,
+		ChannelID: math.MaxUint8,
 		EOF:       true,
-		Data:      make([]byte, c.config.MaxPacketMsgPayloadSize),
+		Data:      make([]byte, payloadSize),
 	}))
 	if err != nil {
 		panic(err)
@@ -800,6 +829,7 @@ type Channel struct {
 	recentlySent  int64 // exponential moving average
 
 	maxPacketMsgPayloadSize int
+	maxRecvPayloadSize      int
 
 	Logger log.Logger
 }
@@ -815,7 +845,12 @@ func newChannel(conn *MConnection, desc ChannelDescriptor) *Channel {
 		sendQueue:               make(chan outboundMessage, desc.SendQueueCapacity),
 		recving:                 make([]byte, 0, desc.RecvBufferCapacity),
 		maxPacketMsgPayloadSize: conn.config.MaxPacketMsgPayloadSize,
+		maxRecvPayloadSize:      maxRecvPayloadSize(conn.config),
 	}
+}
+
+func maxRecvPayloadSize(config MConnConfig) int {
+	return max(config.MaxPacketMsgPayloadSize, maxRecvPacketMsgPayloadSize)
 }
 
 func (ch *Channel) SetLogger(l log.Logger) {
@@ -912,6 +947,11 @@ func (ch *Channel) writePacketMsgTo(w protoio.Writer) (n int, err error) {
 // Not goroutine-safe
 func (ch *Channel) recvPacketMsg(packet tmp2p.PacketMsg) ([]byte, error) {
 	ch.Logger.Debug("Read PacketMsg", "conn", ch.conn, "packet", packet)
+	// The reader's size limit assumes the widest channel ID encoding, so a
+	// packet on a low channel ID could carry a byte more without this.
+	if len(packet.Data) > ch.maxRecvPayloadSize {
+		return nil, fmt.Errorf("received packet payload exceeds the limit: %v > %v", len(packet.Data), ch.maxRecvPayloadSize)
+	}
 	recvCap, recvReceived := ch.desc.RecvMessageCapacity, len(ch.recving)+len(packet.Data)
 	if recvCap < recvReceived {
 		return nil, fmt.Errorf("received message exceeds available capacity: %v < %v", recvCap, recvReceived)
