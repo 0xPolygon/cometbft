@@ -135,6 +135,14 @@ type MConnection struct {
 	// recvDue is when the bytes read so far would have finished arriving at
 	// RecvRate. Only recvRoutine touches it.
 	recvDue time.Time
+	// recvPaused is the total time throttleRecv has held reception, and
+	// recvPauseStart the start of the current hold (unix ns, 0 if none).
+	// recvRoutine writes them; sendRoutine reads them for the pong deadline.
+	recvPaused     atomic.Int64
+	recvPauseStart atomic.Int64
+	// pongPausedAt is recvPausedSoFar when the pong timer was last armed.
+	// Only sendRoutine touches it.
+	pongPausedAt time.Duration
 }
 
 // MConnConfig is a MConnection configuration.
@@ -481,19 +489,17 @@ FOR_LOOP:
 			}
 			c.sendMonitor.Update(_n)
 			c.Logger.Debug("Starting pong timer", "dur", c.config.PongTimeout)
-			c.pongTimer = time.AfterFunc(c.config.PongTimeout, func() {
-				select {
-				case c.pongTimeoutCh <- true:
-				default:
-				}
-			})
+			c.startPongTimer()
 			c.flush()
 		case timeout := <-c.pongTimeoutCh:
-			if timeout {
+			switch {
+			case !timeout:
+				c.stopPongTimer()
+			case c.extendPongTimer():
+				c.Logger.Debug("Pong timer extended by receive throttling")
+			default:
 				c.Logger.Debug("Pong timeout")
 				err = errors.New("pong timeout")
-			} else {
-				c.stopPongTimer()
 			}
 		case <-c.pong:
 			c.Logger.Debug("Send Pong")

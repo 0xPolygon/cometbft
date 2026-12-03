@@ -26,8 +26,18 @@ func (c *MConnection) throttleRecv(n int, readStart time.Time) bool {
 		c.recvDue = floor
 	}
 	c.recvDue = c.recvDue.Add(time.Duration(int64(n) * int64(time.Second) / rate))
-	// A timer with a non-positive duration fires at once.
-	t := time.NewTimer(time.Until(c.recvDue))
+	wait := time.Until(c.recvDue)
+	if wait <= 0 {
+		return true
+	}
+
+	start := time.Now()
+	c.recvPauseStart.Store(start.UnixNano())
+	defer func() {
+		c.recvPaused.Add(int64(time.Since(start)))
+		c.recvPauseStart.Store(0)
+	}()
+	t := time.NewTimer(wait)
 	defer t.Stop()
 	select {
 	case <-t.C:
@@ -35,4 +45,46 @@ func (c *MConnection) throttleRecv(n int, readStart time.Time) bool {
 	case <-c.quitRecvRoutine:
 		return false
 	}
+}
+
+// recvPausedSoFar is the total time throttleRecv has held reception, including
+// a hold still in progress. A read that races with the end of a hold can count
+// that hold twice, which only extends a pong deadline a little further.
+func (c *MConnection) recvPausedSoFar() time.Duration {
+	paused := time.Duration(c.recvPaused.Load())
+	if start := c.recvPauseStart.Load(); start != 0 {
+		paused += time.Since(time.Unix(0, start))
+	}
+	return paused
+}
+
+// startPongTimer arms the pong timeout for a ping just sent, replacing any
+// timer still pending for an earlier ping.
+func (c *MConnection) startPongTimer() {
+	c.stopPongTimer()
+	c.pongPausedAt = c.recvPausedSoFar()
+	c.armPongTimer(c.config.PongTimeout)
+}
+
+func (c *MConnection) armPongTimer(d time.Duration) {
+	c.pongTimer = time.AfterFunc(d, func() {
+		select {
+		case c.pongTimeoutCh <- true:
+		default:
+		}
+	})
+}
+
+// extendPongTimer gives the peer back the time throttleRecv held reception
+// since the timer was armed: a pong queued behind throttled bytes isn't late.
+// It re-arms the timer for that time and reports whether there was any.
+func (c *MConnection) extendPongTimer() bool {
+	paused := c.recvPausedSoFar()
+	extra := paused - c.pongPausedAt
+	if extra <= 0 {
+		return false
+	}
+	c.pongPausedAt = paused
+	c.armPongTimer(extra)
+	return true
 }
