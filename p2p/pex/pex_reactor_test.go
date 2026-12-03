@@ -713,3 +713,31 @@ func TestPexVectors(t *testing.T) {
 		require.Equal(t, tc.expBytes, hex.EncodeToString(bz), tc.testName)
 	}
 }
+
+// A persistent peer that just dropped a short-lived connection is redialed by
+// the switch once its delay is over; PEX must not dial it sooner.
+func TestPEXReactorDialPeerWaitsForPersistentRedialDelay(t *testing.T) {
+	pexR, book := createReactor(&ReactorConfig{})
+	defer teardownReactor(book)
+	sw := createSwitchAndAddReactors(pexR)
+	sw.SetAddrBook(book)
+	require.NoError(t, sw.Start())
+	defer sw.Stop() //nolint:errcheck // ignore for tests
+
+	remote := p2p.MakeSwitch(cfg, 1, func(_ int, sw *p2p.Switch) *p2p.Switch { return sw })
+	require.NoError(t, remote.Start())
+	defer remote.Stop() //nolint:errcheck // ignore for tests
+	addr := remote.NetAddress()
+
+	require.NoError(t, sw.AddPersistentPeers([]string{addr.String()}))
+	require.NoError(t, sw.DialPeerWithAddress(addr))
+	peer := sw.Peers().Get(addr.ID)
+	require.NotNil(t, peer)
+	sw.StopPeerForError(peer, "dropped right after connecting")
+
+	err := pexR.dialPeer(addr)
+	var cooldown p2p.ErrRedialCooldown
+	require.ErrorAs(t, err, &cooldown)
+	assert.Zero(t, pexR.AttemptsToDial(addr), "a refused dial isn't a failed attempt")
+	assert.False(t, sw.Peers().Has(addr.ID))
+}
