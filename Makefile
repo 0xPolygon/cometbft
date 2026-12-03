@@ -362,6 +362,7 @@ $(BUILDDIR):
 # out-of-package tests (.XTestGoFiles).
 $(BUILDDIR)/packages.txt:$(GO_TEST_FILES) $(BUILDDIR)
 	go list -f "{{ if (or .TestGoFiles .XTestGoFiles) }}{{ .ImportPath }}{{ end }}" ./... | sort > $@
+.PHONY: $(BUILDDIR)/packages.txt
 
 validate-test-shards: $(BUILDDIR)/packages.txt
 	@awk 'NF && $$1 !~ /^#/ { if (NF != 2 || $$1 !~ /^(00|01|02|03|04|05)$$/) exit 1 }' $(TEST_SHARDS_FILE)
