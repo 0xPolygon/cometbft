@@ -661,7 +661,9 @@ FOR_LOOP:
 			break FOR_LOOP
 		}
 
-		c.throttleRecv(_n, readStart)
+		if !c.throttleRecv(_n, readStart) {
+			break FOR_LOOP
+		}
 
 		// Read more depending on packet type.
 		switch pkt := packet.Sum.(type) {

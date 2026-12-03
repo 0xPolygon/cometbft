@@ -592,7 +592,7 @@ func TestMConnectionThrottleRecv(t *testing.T) {
 			if tt.due != 0 {
 				mconn.recvDue = now.Add(tt.due)
 			}
-			mconn.throttleRecv(tt.n, now.Add(-tt.readAgo))
+			assert.True(t, mconn.throttleRecv(tt.n, now.Add(-tt.readAgo)))
 			elapsed := time.Since(now)
 			assert.GreaterOrEqual(t, elapsed, tt.min)
 			assert.Less(t, elapsed, tt.max)
@@ -603,7 +603,7 @@ func TestMConnectionThrottleRecv(t *testing.T) {
 		mconn.config.RecvRate = 0
 		mconn.recvDue = time.Now().Add(time.Hour)
 		start := time.Now()
-		mconn.throttleRecv(10_000, start)
+		assert.True(t, mconn.throttleRecv(10_000, start))
 		assert.Less(t, time.Since(start), 50*time.Millisecond)
 		assert.True(t, mconn.recvDue.IsZero())
 	})
@@ -612,9 +612,34 @@ func TestMConnectionThrottleRecv(t *testing.T) {
 		mconn.config.RecvRate = 1
 		close(mconn.quitRecvRoutine)
 		start := time.Now()
-		mconn.throttleRecv(10_000, start)
+		assert.False(t, mconn.throttleRecv(10_000, start))
 		assert.Less(t, time.Since(start), 50*time.Millisecond)
 	})
+}
+
+// A packet still held by the throttle when the connection stops is dropped,
+// not handed to a peer its reactors have already removed.
+func TestMConnectionStopDuringThrottleDropsPacket(t *testing.T) {
+	cfg := DefaultMConnConfig()
+	cfg.RecvRate = 1024 // the packet below waits about 16s
+	received := make(chan struct{}, 1)
+	server, client := NetPipe()
+	defer client.Close()
+	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}},
+		func(byte, []byte) { received <- struct{}{} }, func(any) {}, cfg)
+	mconn.SetLogger(log.TestingLogger())
+	require.NoError(t, mconn.Start())
+
+	_, err := protoio.NewDelimitedWriter(client).WriteMsg(mustWrapPacket(&tmp2p.PacketMsg{ChannelID: 0x01, EOF: true, Data: make([]byte, 16*1024)}))
+	require.NoError(t, err)
+	time.Sleep(300 * time.Millisecond) // past the read, into the throttle wait
+	require.NoError(t, mconn.Stop())
+
+	select {
+	case <-received:
+		t.Fatal("packet was delivered after the connection stopped")
+	case <-time.After(500 * time.Millisecond):
+	}
 }
 
 // Packets larger than ours are charged in full, also when our own packet size

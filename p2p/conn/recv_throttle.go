@@ -14,12 +14,13 @@ const recvBurst = 100 * time.Millisecond
 // waiting for and reading a packet counts toward it, but a peer can bank at
 // most recvBurst of idle time. recvMonitor.Limit isn't used here because it
 // drops a sample's excess when the next sample starts, so a long pause lets
-// the bytes before it go uncharged.
-func (c *MConnection) throttleRecv(n int, readStart time.Time) {
+// the bytes before it go uncharged. It returns false if the connection stopped
+// during the wait, so the packet just read isn't handed to a removed peer.
+func (c *MConnection) throttleRecv(n int, readStart time.Time) bool {
 	rate := atomic.LoadInt64(&c.config.RecvRate)
 	if rate <= 0 {
 		c.recvDue = time.Time{}
-		return
+		return true
 	}
 	if floor := readStart.Add(-recvBurst); c.recvDue.Before(floor) {
 		c.recvDue = floor
@@ -30,6 +31,8 @@ func (c *MConnection) throttleRecv(n int, readStart time.Time) {
 	defer t.Stop()
 	select {
 	case <-t.C:
+		return true
 	case <-c.quitRecvRoutine:
+		return false
 	}
 }
