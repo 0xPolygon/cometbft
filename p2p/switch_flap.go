@@ -13,6 +13,7 @@ const (
 	// only repeats that within seconds.
 	shortLivedConnThreshold = 30 * time.Second
 	shortLivedRedialBase    = 5 * time.Second
+	shortLivedPollInterval  = time.Second
 )
 
 // shortLivedConns counts consecutive short-lived connections per persistent
@@ -51,9 +52,46 @@ func (s *shortLivedConns) redialDelay(id ID, uptime, maxDelay time.Duration) tim
 	return min(delay, maxDelay)
 }
 
-func (s *shortLivedConns) forget(id ID) {
+// retain drops the counts of peers that are no longer configured as persistent,
+// so a peer that is added back starts without a delay.
+func (s *shortLivedConns) retain(addrs []*NetAddress) {
+	keep := make(map[ID]struct{}, len(addrs))
+	for _, addr := range addrs {
+		keep[addr.ID] = struct{}{}
+	}
+
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
 
-	delete(s.counts, id)
+	for id := range s.counts {
+		if _, ok := keep[id]; !ok {
+			delete(s.counts, id)
+		}
+	}
+}
+
+// waitToRedial holds off redialing addr for delay plus the usual dial jitter.
+// It returns false, ending the reconnect, when the switch stops or the peer
+// connects in the meantime, inbound for instance. Ending early releases the
+// per-peer reconnect slot, so the next disconnect of that connection schedules
+// a reconnect with its own delay instead of being absorbed by this one.
+func (sw *Switch) waitToRedial(addr *NetAddress, delay time.Duration) bool {
+	jitter := time.Duration(sw.rng.Int63n(dialRandomizerIntervalMilliseconds)) * time.Millisecond
+	deadline := time.NewTimer(delay + jitter)
+	defer deadline.Stop()
+	poll := time.NewTicker(shortLivedPollInterval)
+	defer poll.Stop()
+
+	for {
+		select {
+		case <-deadline.C:
+			return sw.IsRunning()
+		case <-poll.C:
+			if sw.peers.Has(addr.ID) {
+				return false
+			}
+		case <-sw.Quit():
+			return false
+		}
+	}
 }

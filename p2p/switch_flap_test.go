@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"net"
 	"testing"
 	"time"
 
@@ -56,15 +57,16 @@ func TestShortLivedConnsRedialDelay(t *testing.T) {
 	}
 }
 
-func TestShortLivedConnsPerPeerAndForget(t *testing.T) {
+func TestShortLivedConnsPerPeerAndRetain(t *testing.T) {
 	s := newShortLivedConns(time.Minute, time.Second)
 
 	require.Equal(t, time.Second, s.redialDelay("a", time.Millisecond, time.Hour))
 	require.Equal(t, 2*time.Second, s.redialDelay("a", time.Millisecond, time.Hour))
 	require.Equal(t, time.Second, s.redialDelay("b", time.Millisecond, time.Hour))
 
-	s.forget("a")
-	require.Equal(t, time.Second, s.redialDelay("a", time.Millisecond, time.Hour))
+	s.retain([]*NetAddress{{ID: "b"}})
+	require.Equal(t, time.Second, s.redialDelay("a", time.Millisecond, time.Hour), "a was dropped")
+	require.Equal(t, 2*time.Second, s.redialDelay("b", time.Millisecond, time.Hour), "b was kept")
 }
 
 func TestShortLivedConnsCapBelowBase(t *testing.T) {
@@ -147,7 +149,24 @@ func TestSwitchRedialsLongLivedPersistentConnWithoutSleeping(t *testing.T) {
 	require.Eventually(t, func() bool { return sw.Peers().Has(rp.ID()) }, 1500*time.Millisecond, 50*time.Millisecond)
 }
 
-func TestSwitchForgetsShortLivedCountOfRemovedPersistentPeer(t *testing.T) {
+func TestSwitchResetsShortLivedCountWhenPersistentPeerIsReadded(t *testing.T) {
+	sw := MakeSwitch(cfg, 1, initSwitchFunc)
+	sw.shortLived = newShortLivedConns(time.Minute, time.Second)
+	id := PubKeyToID(ed25519.GenPrivKey().PubKey())
+	addr := IDAddressString(id, "127.0.0.1:26656")
+
+	require.NoError(t, sw.AddPersistentPeers([]string{addr}))
+	sw.shortLived.redialDelay(id, time.Millisecond, time.Hour)
+	sw.shortLived.redialDelay(id, time.Millisecond, time.Hour)
+
+	// removed while disconnected, so no StopPeerForError ever sees it again
+	require.NoError(t, sw.AddPersistentPeers(nil))
+	require.NoError(t, sw.AddPersistentPeers([]string{addr}))
+
+	require.Equal(t, time.Second, sw.shortLived.redialDelay(id, time.Millisecond, time.Hour))
+}
+
+func TestSwitchWaitToRedial(t *testing.T) {
 	sw := MakeSwitch(cfg, 1, initSwitchFunc)
 	require.NoError(t, sw.Start())
 	t.Cleanup(func() {
@@ -156,22 +175,41 @@ func TestSwitchForgetsShortLivedCountOfRemovedPersistentPeer(t *testing.T) {
 		}
 	})
 
-	rp := &remotePeer{PrivKey: ed25519.GenPrivKey(), Config: cfg}
-	rp.Start()
-	defer rp.Stop()
+	t.Run("returns true once the delay passes", func(t *testing.T) {
+		start := time.Now()
+		require.True(t, sw.waitToRedial(&NetAddress{ID: "absent"}, 10*time.Millisecond))
+		require.GreaterOrEqual(t, time.Since(start), 10*time.Millisecond)
+	})
 
-	require.NoError(t, sw.AddPersistentPeers([]string{rp.Addr().String()}))
-	require.NoError(t, sw.DialPeerWithAddress(rp.Addr()))
-	p := sw.Peers().Get(rp.ID())
-	require.NotNil(t, p)
+	t.Run("ends early when the peer connects", func(t *testing.T) {
+		mp := newMockPeer(net.IP{127, 0, 0, 9})
+		done := make(chan bool, 1)
+		go func() { done <- sw.waitToRedial(&NetAddress{ID: mp.ID()}, time.Minute) }()
 
-	sw.shortLived.redialDelay(rp.ID(), time.Millisecond, time.Hour)
-	require.NoError(t, sw.AddPersistentPeers(nil))
-	require.NoError(t, p.(*peer).CloseConn())
+		require.NoError(t, sw.peers.Add(mp))
+		defer sw.peers.Remove(mp)
 
-	require.Eventually(t, func() bool {
-		sw.shortLived.mtx.Lock()
-		defer sw.shortLived.mtx.Unlock()
-		return len(sw.shortLived.counts) == 0
-	}, 5*time.Second, 50*time.Millisecond)
+		select {
+		case ok := <-done:
+			require.False(t, ok)
+		case <-time.After(3 * shortLivedPollInterval):
+			t.Fatal("wait did not end after the peer connected")
+		}
+	})
+}
+
+func TestSwitchWaitToRedialEndsOnStop(t *testing.T) {
+	sw := MakeSwitch(cfg, 1, initSwitchFunc)
+	require.NoError(t, sw.Start())
+
+	done := make(chan bool, 1)
+	go func() { done <- sw.waitToRedial(&NetAddress{ID: "absent"}, time.Minute) }()
+	require.NoError(t, sw.Stop())
+
+	select {
+	case ok := <-done:
+		require.False(t, ok)
+	case <-time.After(5 * time.Second):
+		t.Fatal("wait did not end when the switch stopped")
+	}
 }

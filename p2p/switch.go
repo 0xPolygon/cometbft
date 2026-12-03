@@ -372,7 +372,6 @@ func (sw *Switch) StopPeerForError(peer Peer, reason interface{}) {
 		// address. Neither is what should be kept connected.
 		addr := sw.persistentAddr(peer.ID())
 		if addr == nil {
-			sw.shortLived.forget(peer.ID())
 			sw.Logger.Info("Peer is no longer a configured persistent peer. Not reconnecting", "peer", peer)
 			return
 		}
@@ -548,8 +547,9 @@ func (sw *Switch) reconnectToPeerWithPolicy(addr *NetAddress, policy reconnectPo
 	start := time.Now()
 	if policy.delay > 0 {
 		sw.Logger.Info("Peer dropped a short-lived connection. Delaying reconnect", "addr", addr, "delay", policy.delay)
-		// a switch stopped during the sleep ends the reconnect at the first dial
-		sw.randomSleep(policy.delay)
+		if !sw.waitToRedial(addr, policy.delay) {
+			return
+		}
 	}
 	sw.Logger.Info("Reconnecting to peer", "addr", addr)
 
@@ -780,6 +780,7 @@ func (sw *Switch) AddPersistentPeers(addrs []string) error {
 	sw.peerCfgMtx.Lock()
 	sw.persistentPeersAddrs = netAddrs
 	sw.peerCfgMtx.Unlock()
+	sw.shortLived.retain(netAddrs)
 	return nil
 }
 
