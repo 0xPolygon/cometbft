@@ -25,10 +25,11 @@ type shortLivedConns struct {
 
 	mtx    cmtsync.Mutex
 	counts map[ID]int
+	until  map[ID]time.Time // end of each peer's current redial delay
 }
 
 func newShortLivedConns(threshold, base time.Duration) *shortLivedConns {
-	return &shortLivedConns{threshold: threshold, base: base, counts: make(map[ID]int)}
+	return &shortLivedConns{threshold: threshold, base: base, counts: make(map[ID]int), until: make(map[ID]time.Time)}
 }
 
 // redialDelay records a connection to id that lasted uptime and returns how
@@ -40,6 +41,7 @@ func (s *shortLivedConns) redialDelay(id ID, uptime, maxDelay time.Duration) tim
 
 	if uptime <= 0 || uptime >= s.threshold {
 		delete(s.counts, id)
+		delete(s.until, id)
 		return 0
 	}
 
@@ -48,8 +50,23 @@ func (s *shortLivedConns) redialDelay(id ID, uptime, maxDelay time.Duration) tim
 	for i := 1; i < s.counts[id] && delay < maxDelay; i++ {
 		delay *= 2
 	}
+	delay = min(delay, maxDelay)
+	s.until[id] = time.Now().Add(delay)
 
-	return min(delay, maxDelay)
+	return delay
+}
+
+// cooldown is how much of id's current redial delay is left.
+func (s *shortLivedConns) cooldown(id ID) time.Duration {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+
+	// A peer without an entry reads the zero time, long past.
+	if wait := time.Until(s.until[id]); wait > 0 {
+		return wait
+	}
+	delete(s.until, id)
+	return 0
 }
 
 // retain drops the counts of peers that are no longer configured as persistent,
@@ -68,6 +85,23 @@ func (s *shortLivedConns) retain(addrs []*NetAddress) {
 			delete(s.counts, id)
 		}
 	}
+	for id := range s.until {
+		if _, ok := keep[id]; !ok {
+			delete(s.until, id)
+		}
+	}
+}
+
+// DialPeerAutomatically is DialPeerWithAddress for dials the node starts on its
+// own, such as PEX's. It refuses a persistent peer that is still in the redial
+// delay after dropping a short-lived connection: the switch redials it once the
+// delay is over, and dialing it sooner would skip the delay. Operator-requested
+// dials and inbound connections aren't held back.
+func (sw *Switch) DialPeerAutomatically(addr *NetAddress) error {
+	if wait := sw.shortLived.cooldown(addr.ID); wait > 0 {
+		return ErrRedialCooldown{Addr: addr.String(), Wait: wait}
+	}
+	return sw.DialPeerWithAddress(addr)
 }
 
 // waitToRedial holds off redialing addr for delay plus the usual dial jitter,

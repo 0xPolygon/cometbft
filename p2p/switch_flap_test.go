@@ -271,3 +271,57 @@ func TestReconnectToPeerStopsWhenDroppedFromPersistentPeers(t *testing.T) {
 	}
 	require.Zero(t, bp.attempts.Load(), "a dropped peer must not be redialed")
 }
+
+func TestShortLivedConnsCooldown(t *testing.T) {
+	s := newShortLivedConns(time.Minute, time.Hour)
+	require.Zero(t, s.cooldown("a"), "never dropped")
+
+	s.redialDelay("a", time.Millisecond, 2*time.Hour)
+	require.Greater(t, s.cooldown("a"), 59*time.Minute)
+	require.LessOrEqual(t, s.cooldown("a"), time.Hour)
+
+	s.redialDelay("a", time.Minute, 2*time.Hour)
+	require.Zero(t, s.cooldown("a"), "a connection that lasted ends the delay")
+
+	s.redialDelay("a", time.Millisecond, 2*time.Hour)
+	s.redialDelay("b", time.Millisecond, 2*time.Hour)
+	s.retain([]*NetAddress{{ID: "b"}})
+	require.Zero(t, s.cooldown("a"), "dropped from persistent peers")
+	require.Positive(t, s.cooldown("b"), "still persistent")
+
+	s = newShortLivedConns(time.Minute, time.Millisecond)
+	s.redialDelay("a", time.Millisecond, time.Hour)
+	time.Sleep(5 * time.Millisecond)
+	require.Zero(t, s.cooldown("a"), "the delay is over")
+	require.NotContains(t, s.until, ID("a"), "an expired delay is forgotten")
+}
+
+func TestSwitchDialPeerAutomaticallyHoldsOffDuringRedialDelay(t *testing.T) {
+	sw := MakeSwitch(cfg, 1, initSwitchFunc)
+	require.NoError(t, sw.Start())
+	t.Cleanup(func() {
+		if err := sw.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	bp := newBlackholePeer(t)
+	addr := bp.addr()
+	require.NoError(t, sw.AddPersistentPeers([]string{addr.String()}))
+	sw.shortLived.redialDelay(addr.ID, time.Millisecond, time.Hour)
+
+	err := sw.DialPeerAutomatically(addr)
+	var cooldown ErrRedialCooldown
+	require.ErrorAs(t, err, &cooldown)
+	require.Positive(t, cooldown.Wait)
+	require.Contains(t, err.Error(), addr.String()+" dropped a short-lived connection, redialing it in")
+	require.Zero(t, bp.attempts.Load(), "an automatic dial must wait for the redial delay")
+
+	require.Error(t, sw.DialPeerWithAddress(addr), "the blackhole drops every handshake")
+	bp.waitForDials(t, 1, 5*time.Second)
+
+	sw.shortLived.redialDelay(addr.ID, time.Hour, time.Hour) // a connection that lasted
+	require.Error(t, sw.DialPeerAutomatically(addr))
+	require.NotErrorAs(t, sw.DialPeerAutomatically(addr), &cooldown)
+	bp.waitForDials(t, 2, 5*time.Second)
+}
