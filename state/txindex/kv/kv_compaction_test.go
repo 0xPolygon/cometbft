@@ -17,6 +17,12 @@ import (
 type compactCountingDB struct {
 	db.DB
 	compactions int
+	batches     int
+}
+
+func (d *compactCountingDB) NewBatch() db.Batch {
+	d.batches++
+	return d.DB.NewBatch()
 }
 
 func (d *compactCountingDB) Compact(start, end []byte) error {
@@ -75,6 +81,8 @@ func TestTxIndexPruneCompactsByPrunedBlocks(t *testing.T) {
 				{retainHeight: 8, compactions: 0, prunedBlocks: 7},
 				{retainHeight: 8, compactions: 0, prunedBlocks: 7},
 				{retainHeight: 5, compactions: 0, prunedBlocks: 7},
+				{retainHeight: 8, compactions: 0, prunedBlocks: 7},
+				{retainHeight: 9, compactions: 0, prunedBlocks: 8},
 			},
 		},
 		{
@@ -92,9 +100,16 @@ func TestTxIndexPruneCompactsByPrunedBlocks(t *testing.T) {
 				indexTxsAtHeight(t, txi, h, 20)
 			}
 
+			retained := int64(1)
 			for _, p := range tt.prunes {
-				_, _, err := txi.Prune(p.retainHeight)
+				batches := store.batches
+				_, newRetainHeight, err := txi.Prune(p.retainHeight)
 				require.NoError(t, err)
+				if p.retainHeight <= retained {
+					require.Equal(t, batches, store.batches, "pruning to %d must not write", p.retainHeight)
+				}
+				retained = max(retained, p.retainHeight)
+				require.Equal(t, retained, newRetainHeight, "retain height after pruning to %d", p.retainHeight)
 				require.Equal(t, p.compactions, store.compactions, "compactions after pruning to %d", p.retainHeight)
 				require.Equal(t, p.prunedBlocks, txi.prunedBlocks, "pruned blocks after pruning to %d", p.retainHeight)
 			}

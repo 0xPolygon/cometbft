@@ -84,6 +84,11 @@ func (txi *TxIndex) Prune(retainHeight int64) (int64, int64, error) {
 	if lastRetainHeight == 0 {
 		lastRetainHeight = 1
 	}
+	// Keep the retain height monotonic, so pruned blocks are never counted twice
+	// toward the compaction interval.
+	if retainHeight <= lastRetainHeight {
+		return 0, lastRetainHeight, nil
+	}
 
 	// Deletion batching helpers
 	newBatch := func() dbm.Batch { return txi.store.NewBatch() }
@@ -233,7 +238,7 @@ func (txi *TxIndex) Prune(retainHeight int64) (int64, int64, error) {
 	if err := flush(batch); err != nil {
 		return 0, lastRetainHeight, err
 	}
-	txi.prunedBlocks += max(retainHeight-lastRetainHeight, 0)
+	txi.prunedBlocks += retainHeight - lastRetainHeight
 
 	if txi.compact && txi.prunedBlocks >= txi.compactionInterval {
 		if err := db.CompactSharded256(txi.store, "txindex prune"); err != nil {
