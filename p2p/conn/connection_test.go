@@ -956,6 +956,9 @@ func TestMConnectionPongTimeoutExcludesReceiveThrottling(t *testing.T) {
 					}
 				})
 			mconn.config.RecvRate = 1024
+			// long enough that a pong behind the held packet is in time only if
+			// the hold doesn't count, and holds count for at most this long
+			mconn.config.PongTimeout = 1200 * time.Millisecond
 			require.NoError(t, mconn.Start())
 			defer mconn.Stop() //nolint:errcheck // ignore for tests
 
@@ -1081,6 +1084,30 @@ func TestMConnectionRecvPausedSoFarNeverDecreases(t *testing.T) {
 	}
 }
 
+func TestMConnectionPongDeadlineBoundedUnderSustainedHolds(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	cfg := DefaultMConnConfig()
+	cfg.PongTimeout = 50 * time.Millisecond
+	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, cfg)
+	mconn.pongTimeoutCh = make(chan bool, 1)
+	mconn.pongRecvCh = make(chan struct{}, 1)
+	defer mconn.stopPongTimer()
+
+	// A sender pinned to RecvRate keeps reception held nearly all the time.
+	mconn.startPongTimer()
+	start := time.Now()
+	mconn.recvPauseMtx.Lock()
+	mconn.recvPauseStart = mconn.pongArmedAt // held from the ping on
+	mconn.recvPauseMtx.Unlock()
+	for mconn.extendPongTimer() {
+		require.Less(t, time.Since(start), time.Second, "a flooding peer that never pongs stays connected")
+		time.Sleep(10 * time.Millisecond)
+	}
+	assert.GreaterOrEqual(t, time.Since(start), 2*cfg.PongTimeout-20*time.Millisecond)
+}
+
 func TestMConnectionPongAfterQueuedTimeoutSignal(t *testing.T) {
 	server, client := net.Pipe()
 	defer server.Close()
@@ -1130,12 +1157,12 @@ func TestMConnectionExtendPongTimer(t *testing.T) {
 	mconn.stopPongTimer() // the connection would close here
 
 	mconn.startPongTimer()
-	mconn.recvPaused += 80 * time.Millisecond
+	mconn.recvPaused += 40 * time.Millisecond
 	require.True(t, fired(time.Second))
 	start := time.Now()
 	require.True(t, mconn.extendPongTimer())
 	require.True(t, fired(time.Second), "the extended timer fires again")
-	assert.GreaterOrEqual(t, time.Since(start), 70*time.Millisecond)
+	assert.GreaterOrEqual(t, time.Since(start), 30*time.Millisecond)
 	require.False(t, mconn.extendPongTimer(), "no new hold since the extension")
 	mconn.stopPongTimer() // the connection would close here
 

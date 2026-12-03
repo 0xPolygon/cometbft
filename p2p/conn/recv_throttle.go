@@ -110,7 +110,10 @@ func (c *MConnection) extendPongTimer() bool {
 	if c.pongTimer == nil {
 		return true
 	}
-	held := c.recvPausedSoFar() - c.pongPausedAt
+	// Holds count for at most another PongTimeout: a pong queued behind
+	// throttled bytes gets through well within that, and a peer that floods us
+	// at RecvRate but never answers is still dropped.
+	held := min(c.recvPausedSoFar()-c.pongPausedAt, c.config.PongTimeout)
 	left := c.config.PongTimeout - (time.Since(c.pongArmedAt) - held)
 	if left <= 0 {
 		return false
