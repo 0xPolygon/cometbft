@@ -123,7 +123,8 @@ type MConnection struct {
 
 	// close conn if pong is not received in pongTimeout
 	pongTimer     *time.Timer
-	pongTimeoutCh chan bool // true - timeout, false - peer sent pong
+	pongTimeoutCh chan bool     // a pong timer fired
+	pongRecvCh    chan struct{} // the peer sent a pong
 
 	chStatsTimer *time.Ticker // update channel stats periodically
 
@@ -260,6 +261,7 @@ func (c *MConnection) OnStart() error {
 	c.flushTimer = timer.NewThrottleTimer("flush", c.config.FlushThrottle)
 	c.pingTimer = time.NewTicker(c.config.PingInterval)
 	c.pongTimeoutCh = make(chan bool, 1)
+	c.pongRecvCh = make(chan struct{}, 1)
 	c.chStatsTimer = time.NewTicker(updateStats)
 	c.quitSendRoutine = make(chan struct{})
 	c.doneSendRoutine = make(chan struct{})
@@ -495,13 +497,10 @@ FOR_LOOP:
 			c.Logger.Debug("Starting pong timer", "dur", c.config.PongTimeout)
 			c.startPongTimer()
 			c.flush()
-		case timeout := <-c.pongTimeoutCh:
-			switch {
-			case !timeout:
-				c.stopPongTimer()
-			case c.extendPongTimer():
-				c.Logger.Debug("Pong not late yet, timer re-armed")
-			default:
+		case <-c.pongRecvCh:
+			c.stopPongTimer()
+		case <-c.pongTimeoutCh:
+			if !c.extendPongTimer() {
 				c.Logger.Debug("Pong timeout")
 				err = errors.New("pong timeout")
 			}
@@ -688,11 +687,7 @@ FOR_LOOP:
 			}
 		case *tmp2p.Packet_PacketPong:
 			c.Logger.Debug("Receive Pong")
-			select {
-			case c.pongTimeoutCh <- false:
-			default:
-				// never block
-			}
+			c.receivedPong()
 		case *tmp2p.Packet_PacketMsg:
 			channelID := byte(pkt.PacketMsg.ChannelID)
 			channel, ok := c.channelsIdx[channelID]

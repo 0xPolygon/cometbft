@@ -1033,6 +1033,7 @@ func TestMConnectionPongDeadlineSurvivesLaterPings(t *testing.T) {
 	cfg.PongTimeout = 50 * time.Millisecond
 	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, cfg)
 	mconn.pongTimeoutCh = make(chan bool, 1)
+	mconn.pongRecvCh = make(chan struct{}, 1)
 	defer mconn.stopPongTimer()
 
 	// Each cycle holds reception for most of it and sends another ping, but
@@ -1080,6 +1081,29 @@ func TestMConnectionRecvPausedSoFarNeverDecreases(t *testing.T) {
 	}
 }
 
+func TestMConnectionPongAfterQueuedTimeoutSignal(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	cfg := DefaultMConnConfig()
+	cfg.PongTimeout = 50 * time.Millisecond
+	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, cfg)
+	mconn.pongTimeoutCh = make(chan bool, 1)
+	mconn.pongRecvCh = make(chan struct{}, 1)
+	defer mconn.stopPongTimer()
+
+	mconn.startPongTimer()
+	mconn.recvPauseMtx.Lock()
+	mconn.recvPaused += 80 * time.Millisecond
+	mconn.recvPauseMtx.Unlock()
+	require.Eventually(t, func() bool { return len(mconn.pongTimeoutCh) == 1 }, time.Second, time.Millisecond)
+
+	mconn.receivedPong() // lands while the timer's signal is still queued
+	<-mconn.pongTimeoutCh
+	require.True(t, mconn.extendPongTimer())
+	require.Nil(t, mconn.pongTimer, "the pong ends the wait instead of the timer being re-armed")
+}
+
 func TestMConnectionExtendPongTimer(t *testing.T) {
 	server, client := net.Pipe()
 	defer server.Close()
@@ -1088,6 +1112,7 @@ func TestMConnectionExtendPongTimer(t *testing.T) {
 	cfg.PongTimeout = 50 * time.Millisecond
 	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, cfg)
 	mconn.pongTimeoutCh = make(chan bool, 1)
+	mconn.pongRecvCh = make(chan struct{}, 1)
 	defer mconn.stopPongTimer()
 
 	fired := func(within time.Duration) bool {

@@ -84,6 +84,16 @@ func (c *MConnection) armPongTimer(d time.Duration) {
 	})
 }
 
+// receivedPong tells sendRoutine a pong arrived. Pongs have their own channel,
+// so a timer signal already queued can't crowd one out and get a peer that
+// answered disconnected. Pongs that arrive together collapse into one.
+func (c *MConnection) receivedPong() {
+	select {
+	case c.pongRecvCh <- struct{}{}:
+	default:
+	}
+}
+
 // extendPongTimer handles a pong timer's signal and reports whether the peer
 // isn't late after all. Time throttleRecv held reception since the ping
 // doesn't count: a pong queued behind throttled bytes isn't late, so the timer
@@ -91,6 +101,12 @@ func (c *MConnection) armPongTimer(d time.Duration) {
 // trusting the signal also covers a timer that fired just before a pong
 // stopped it.
 func (c *MConnection) extendPongTimer() bool {
+	select {
+	case <-c.pongRecvCh: // the pong came in after the timer fired
+		c.stopPongTimer()
+		return true
+	default:
+	}
 	if c.pongTimer == nil {
 		return true
 	}
