@@ -31,7 +31,7 @@ jobs:
 
   golangci:
     needs: changes-routing
-    if: always() && (needs.changes-routing.result != 'success' || needs.changes-routing.outputs.go == 'true')
+    if: ${{ !cancelled() && (needs.changes-routing.result != 'success' || needs.changes-routing.outputs.go == 'true') }}
     name: golangci-lint
     runs-on: ubuntu-latest
     timeout-minutes: 8
