@@ -637,6 +637,7 @@ FOR_LOOP:
 		// Read packet type
 		var packet tmp2p.Packet
 
+		readStart := time.Now()
 		_n, err := protoReader.ReadMsg(&packet)
 		c.recvMonitor.Update(_n)
 		if err != nil {
@@ -659,7 +660,7 @@ FOR_LOOP:
 			break FOR_LOOP
 		}
 
-		c.throttleRecv(_n)
+		c.throttleRecv(_n, time.Since(readStart))
 
 		// Read more depending on packet type.
 		switch pkt := packet.Sum.(type) {
@@ -727,17 +728,19 @@ func (c *MConnection) stopPongTimer() {
 }
 
 // throttleRecv waits out the bytes a packet carried beyond our own packet
-// size at RecvRate. recvMonitor.Limit only lets a packet start once the
-// current sample has room, and drops a sample's excess when the next one
-// begins, so without this a peer sending larger packets than ours would
-// exceed RecvRate by that difference on every sample.
-func (c *MConnection) throttleRecv(n int) {
+// size at RecvRate, less the time reading it already took. recvMonitor.Limit
+// only lets a packet start once the current sample has room, and drops a
+// sample's excess when the next one begins, so without this a peer sending
+// larger packets than ours would exceed RecvRate by that difference on every
+// sample.
+func (c *MConnection) throttleRecv(n int, readTime time.Duration) {
 	excess := n - c._maxPacketMsgSize
 	rate := atomic.LoadInt64(&c.config.RecvRate)
 	if excess < 1 || rate <= 0 {
 		return
 	}
-	t := time.NewTimer(time.Duration(int64(excess) * int64(time.Second) / rate))
+	// A timer with a non-positive duration fires at once.
+	t := time.NewTimer(time.Duration(int64(excess)*int64(time.Second)/rate) - readTime)
 	defer t.Stop()
 	select {
 	case <-t.C:
