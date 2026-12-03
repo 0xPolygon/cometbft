@@ -1121,6 +1121,38 @@ func TestMConnectionPongDeadlineBoundedUnderSustainedHolds(t *testing.T) {
 	assert.GreaterOrEqual(t, time.Since(start), 2*cfg.PongTimeout-20*time.Millisecond)
 }
 
+func TestMConnectionPongForOlderPingKeepsLaterPingsDeadline(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	cfg := DefaultMConnConfig()
+	cfg.PongTimeout = 50 * time.Millisecond
+	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, cfg)
+	mconn.pongTimeoutCh = make(chan bool, 1)
+	mconn.pongRecvCh = make(chan struct{}, 1)
+	defer mconn.stopPongTimer()
+
+	mconn.startPongTimer() // ping A
+	time.Sleep(20 * time.Millisecond)
+	pingB := time.Now()
+	mconn.startPongTimer() // ping B, A still unanswered
+	mconn.pongArrived()    // A's pong
+
+	require.NotNil(t, mconn.pongTimer, "ping B is left without a deadline")
+	select {
+	case <-mconn.pongTimeoutCh:
+	case <-time.After(time.Second):
+		t.Fatal("ping B's deadline never fired")
+	}
+	assert.GreaterOrEqual(t, time.Since(pingB), 40*time.Millisecond)
+	require.False(t, mconn.extendPongTimer(), "B's pong never came")
+
+	mconn.stopPongTimer()
+	mconn.startPongTimer()
+	mconn.pongArrived()
+	require.Nil(t, mconn.pongTimer, "no later ping is waiting")
+}
+
 func TestMConnectionPongAfterQueuedTimeoutSignal(t *testing.T) {
 	server, client := net.Pipe()
 	defer server.Close()

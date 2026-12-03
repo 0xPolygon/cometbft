@@ -73,12 +73,37 @@ func (c *MConnection) recvPausedSoFar() time.Duration {
 // restarting the wait on every ping would let holds that push the deadline past
 // the next ping keep a silent peer connected.
 func (c *MConnection) startPongTimer() {
+	c.lastPingAt = time.Now()
+	c.lastPingPausedAt = c.recvPausedSoFar()
 	if c.pongTimer != nil {
 		return
 	}
-	c.pongArmedAt = time.Now()
-	c.pongPausedAt = c.recvPausedSoFar()
+	c.pongArmedAt = c.lastPingAt
+	c.pongPausedAt = c.lastPingPausedAt
 	c.armPongTimer(c.config.PongTimeout)
+}
+
+// pongArrived ends the wait for the oldest unanswered ping. Pongs come back in
+// order, so a ping sent after that one is still unanswered and gets its own
+// deadline, counted from when it was sent.
+func (c *MConnection) pongArrived() {
+	c.stopPongTimer()
+	if !c.lastPingAt.After(c.pongArmedAt) {
+		return
+	}
+	c.pongArmedAt = c.lastPingAt
+	c.pongPausedAt = c.lastPingPausedAt
+	c.armPongTimer(c.pongTimeLeft())
+}
+
+// pongTimeLeft is what's left of PongTimeout since the pending ping, not
+// counting up to PongTimeout of receive holds.
+func (c *MConnection) pongTimeLeft() time.Duration {
+	// Holds count for at most another PongTimeout: a pong queued behind
+	// throttled bytes gets through well within that, and a peer that floods us
+	// at RecvRate but never answers is still dropped.
+	held := min(c.recvPausedSoFar()-c.pongPausedAt, c.config.PongTimeout)
+	return c.config.PongTimeout - (time.Since(c.pongArmedAt) - held)
 }
 
 func (c *MConnection) armPongTimer(d time.Duration) {
@@ -109,18 +134,14 @@ func (c *MConnection) receivedPong() {
 func (c *MConnection) extendPongTimer() bool {
 	select {
 	case <-c.pongRecvCh: // the pong came in after the timer fired
-		c.stopPongTimer()
+		c.pongArrived()
 		return true
 	default:
 	}
 	if c.pongTimer == nil {
 		return true
 	}
-	// Holds count for at most another PongTimeout: a pong queued behind
-	// throttled bytes gets through well within that, and a peer that floods us
-	// at RecvRate but never answers is still dropped.
-	held := min(c.recvPausedSoFar()-c.pongPausedAt, c.config.PongTimeout)
-	left := c.config.PongTimeout - (time.Since(c.pongArmedAt) - held)
+	left := c.pongTimeLeft()
 	if left <= 0 {
 		return false
 	}

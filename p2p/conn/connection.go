@@ -148,6 +148,10 @@ type MConnection struct {
 	// them.
 	pongArmedAt  time.Time
 	pongPausedAt time.Duration
+	// lastPingAt and lastPingPausedAt are the same for the latest ping, which
+	// gets its own deadline once a pong answers an older one.
+	lastPingAt       time.Time
+	lastPingPausedAt time.Duration
 }
 
 // MConnConfig is a MConnection configuration.
@@ -498,7 +502,7 @@ FOR_LOOP:
 			c.startPongTimer()
 			c.flush()
 		case <-c.pongRecvCh:
-			c.stopPongTimer()
+			c.pongArrived()
 		case <-c.pongTimeoutCh:
 			if !c.extendPongTimer() {
 				c.Logger.Debug("Pong timeout")
