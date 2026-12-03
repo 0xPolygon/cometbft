@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/cometbft/cometbft/crypto/ed25519"
+	cmtrand "github.com/cometbft/cometbft/libs/rand"
 )
 
 func TestShortLivedConnsRedialDelay(t *testing.T) {
@@ -101,4 +102,76 @@ func TestSwitchDelaysRedialAfterShortLivedPersistentConn(t *testing.T) {
 	// base plus up to dialRandomizerIntervalMilliseconds of jitter
 	require.Eventually(t, func() bool { return sw.Peers().Has(rp.ID()) }, 10*time.Second, 100*time.Millisecond)
 	assert.False(t, p.IsRunning())
+}
+
+func TestSwitchShortLivedDefaults(t *testing.T) {
+	sw := NewSwitch(cfg, nil)
+	assert.Equal(t, 30*time.Second, sw.shortLived.threshold)
+	assert.Equal(t, 5*time.Second, sw.shortLived.base)
+}
+
+// seedForSlowJitter returns a seed whose first randomSleep jitter is at least
+// two seconds, so a redial that sleeps at all is told apart from one that doesn't.
+func seedForSlowJitter() int64 {
+	probe := cmtrand.NewRand()
+	for seed := int64(1); ; seed++ {
+		probe.Seed(seed)
+		if probe.Int63n(dialRandomizerIntervalMilliseconds) >= 2000 {
+			return seed
+		}
+	}
+}
+
+func TestSwitchRedialsLongLivedPersistentConnWithoutSleeping(t *testing.T) {
+	sw := MakeSwitch(cfg, 1, initSwitchFunc)
+	sw.shortLived = newShortLivedConns(time.Nanosecond, time.Minute)
+	require.NoError(t, sw.Start())
+	t.Cleanup(func() {
+		if err := sw.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	rp := &remotePeer{PrivKey: ed25519.GenPrivKey(), Config: cfg}
+	rp.Start()
+	defer rp.Stop()
+
+	require.NoError(t, sw.AddPersistentPeers([]string{rp.Addr().String()}))
+	require.NoError(t, sw.DialPeerWithAddress(rp.Addr()))
+
+	p := sw.Peers().Get(rp.ID())
+	require.NotNil(t, p)
+	sw.rng.Seed(seedForSlowJitter())
+	require.NoError(t, p.(*peer).CloseConn())
+
+	require.Eventually(t, func() bool { return sw.Peers().Has(rp.ID()) }, 1500*time.Millisecond, 50*time.Millisecond)
+}
+
+func TestSwitchForgetsShortLivedCountOfRemovedPersistentPeer(t *testing.T) {
+	sw := MakeSwitch(cfg, 1, initSwitchFunc)
+	require.NoError(t, sw.Start())
+	t.Cleanup(func() {
+		if err := sw.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	rp := &remotePeer{PrivKey: ed25519.GenPrivKey(), Config: cfg}
+	rp.Start()
+	defer rp.Stop()
+
+	require.NoError(t, sw.AddPersistentPeers([]string{rp.Addr().String()}))
+	require.NoError(t, sw.DialPeerWithAddress(rp.Addr()))
+	p := sw.Peers().Get(rp.ID())
+	require.NotNil(t, p)
+
+	sw.shortLived.redialDelay(rp.ID(), time.Millisecond, time.Hour)
+	require.NoError(t, sw.AddPersistentPeers(nil))
+	require.NoError(t, p.(*peer).CloseConn())
+
+	require.Eventually(t, func() bool {
+		sw.shortLived.mtx.Lock()
+		defer sw.shortLived.mtx.Unlock()
+		return len(sw.shortLived.counts) == 0
+	}, 5*time.Second, 50*time.Millisecond)
 }
