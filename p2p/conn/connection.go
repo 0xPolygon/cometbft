@@ -727,20 +727,18 @@ func (c *MConnection) stopPongTimer() {
 	}
 }
 
-// throttleRecv waits out the bytes a packet carried beyond our own packet
+// throttleRecv holds a packet larger than our own packet size for its full
 // size at RecvRate, less the time reading it already took. recvMonitor.Limit
 // only lets a packet start once the current sample has room, and drops a
-// sample's excess when the next one begins, so without this a peer sending
-// larger packets than ours would exceed RecvRate by that difference on every
-// sample.
+// sample's excess when the next one begins, so it holds the rate only for
+// packets no larger than the ones we send.
 func (c *MConnection) throttleRecv(n int, readTime time.Duration) {
-	excess := n - c._maxPacketMsgSize
 	rate := atomic.LoadInt64(&c.config.RecvRate)
-	if excess < 1 || rate <= 0 {
+	if n <= c._maxPacketMsgSize || rate <= 0 {
 		return
 	}
 	// A timer with a non-positive duration fires at once.
-	t := time.NewTimer(time.Duration(int64(excess)*int64(time.Second)/rate) - readTime)
+	t := time.NewTimer(time.Duration(int64(n)*int64(time.Second)/rate) - readTime)
 	defer t.Stop()
 	select {
 	case <-t.C:

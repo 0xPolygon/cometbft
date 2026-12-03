@@ -562,35 +562,81 @@ func TestMConnectionRecvPacketBoundsByChannel(t *testing.T) {
 
 func TestMConnectionThrottleRecv(t *testing.T) {
 	cfg := DefaultMConnConfig()
-	cfg.RecvRate = 100_000
 	server, client := net.Pipe()
 	defer server.Close()
 	defer client.Close()
 	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}}, func(byte, []byte) {}, func(any) {}, cfg)
 	mconn.quitRecvRoutine = make(chan struct{})
+	own := mconn._maxPacketMsgSize
 
-	elapsed := func(n int, readTime time.Duration) time.Duration {
-		start := time.Now()
-		mconn.throttleRecv(n, readTime)
-		return time.Since(start)
+	tests := []struct {
+		name     string
+		rate     int64
+		n        int
+		readTime time.Duration
+		min, max time.Duration
+	}{
+		// At 10 B/ms, an own-size packet would otherwise wait about 100ms.
+		{name: "own-size packet", rate: int64(own) * 10, n: own, max: 20 * time.Millisecond},
+		{name: "a byte over our size waits for the whole packet", rate: int64(own+1) * 10, n: own + 1, min: 100 * time.Millisecond, max: 180 * time.Millisecond},
+		{name: "read took the whole time", rate: int64(own+1) * 10, n: own + 1, readTime: 100 * time.Millisecond, max: 20 * time.Millisecond},
+		{name: "read took half the time", rate: int64(own+1) * 5, n: own + 1, readTime: 100 * time.Millisecond, min: 100 * time.Millisecond, max: 180 * time.Millisecond},
+		{name: "unlimited rate", rate: 0, n: own + 10_000, max: 20 * time.Millisecond},
 	}
-
-	assert.Less(t, elapsed(mconn._maxPacketMsgSize, 0), 20*time.Millisecond, "own-size packet")
-	// 10_000 excess bytes at 100_000 B/s
-	assert.GreaterOrEqual(t, elapsed(mconn._maxPacketMsgSize+10_000, 0), 100*time.Millisecond)
-	assert.Less(t, elapsed(mconn._maxPacketMsgSize+10_000, 100*time.Millisecond), 20*time.Millisecond, "read took the whole allowance")
-	got := elapsed(mconn._maxPacketMsgSize+20_000, 100*time.Millisecond)
-	assert.GreaterOrEqual(t, got, 100*time.Millisecond, "read took half the allowance")
-	assert.Less(t, got, 180*time.Millisecond, "read took half the allowance")
-	mconn.config.RecvRate = 10
-	assert.GreaterOrEqual(t, elapsed(mconn._maxPacketMsgSize+1, 0), 100*time.Millisecond, "a single excess byte")
-
-	mconn.config.RecvRate = 0
-	assert.Less(t, elapsed(mconn._maxPacketMsgSize+10_000, 0), 20*time.Millisecond, "unlimited rate")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mconn.config.RecvRate = tt.rate
+			start := time.Now()
+			mconn.throttleRecv(tt.n, tt.readTime)
+			elapsed := time.Since(start)
+			assert.GreaterOrEqual(t, elapsed, tt.min)
+			assert.Less(t, elapsed, tt.max)
+		})
+	}
 
 	mconn.config.RecvRate = 1
 	close(mconn.quitRecvRoutine)
-	assert.Less(t, elapsed(mconn._maxPacketMsgSize+10_000, 0), 20*time.Millisecond, "stopped connection")
+	start := time.Now()
+	mconn.throttleRecv(own+10_000, 0)
+	assert.Less(t, time.Since(start), 20*time.Millisecond, "stopped connection")
+}
+
+// With a larger own packet size the receive monitor admits each packet up to
+// it per sample, so larger packets have to be charged in full to hold the rate.
+func TestMConnectionLargerPacketsKeepRecvRateWithLargeOwnPackets(t *testing.T) {
+	const (
+		packets = 4
+		payload = 32 * 1024
+		rate    = 64 * 1024
+	)
+	cfg := DefaultMConnConfig()
+	cfg.RecvRate = rate
+	cfg.MaxPacketMsgPayloadSize = 8 * 1024
+	chOnRcv := make(chan struct{}, packets)
+	server, client := NetPipe()
+	defer client.Close()
+	mconn := NewMConnectionWithConfig(server, []*ChannelDescriptor{{ID: 0x01, Priority: 1}},
+		func(byte, []byte) { chOnRcv <- struct{}{} }, func(any) {}, cfg)
+	mconn.SetLogger(log.TestingLogger())
+	require.NoError(t, mconn.Start())
+	defer mconn.Stop() //nolint:errcheck // ignore for tests
+
+	go func() {
+		w := protoio.NewDelimitedWriter(client)
+		for i := 0; i < packets; i++ {
+			if _, err := w.WriteMsg(mustWrapPacket(&tmp2p.PacketMsg{ChannelID: 0x01, EOF: true, Data: make([]byte, payload)})); err != nil {
+				return
+			}
+		}
+	}()
+
+	start := time.Now()
+	for i := 0; i < packets; i++ {
+		require.True(t, expectSend(chOnRcv))
+	}
+	// 128 KiB at 64 KiB/s. Charging only the bytes beyond our own packet size
+	// gets it through in about 1.5s.
+	assert.GreaterOrEqual(t, time.Since(start), 1900*time.Millisecond)
 }
 
 // A large packet that arrives no faster than RecvRate isn't held again after
