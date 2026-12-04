@@ -586,7 +586,9 @@ func (conR *Reactor) broadcastHasVoteMessage(vote *types.Vote) {
 		Type:   vote.Type,
 		Index:  vote.ValidatorIndex,
 	}
-	conR.Switch.Broadcast(p2p.Envelope{
+	// HasVote only saves peers from resending a vote, so it is dropped rather than
+	// queued behind a peer whose send queue is full.
+	conR.Switch.TryBroadcast(p2p.Envelope{
 		ChannelID: StateChannel,
 		Message:   msg,
 	})
