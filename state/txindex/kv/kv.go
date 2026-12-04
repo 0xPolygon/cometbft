@@ -50,7 +50,9 @@ type TxIndex struct {
 
 	log log.Logger
 
-	totalPrunedKeys    int64
+	// prunedBlocks counts blocks pruned since the last compaction; compactionInterval is
+	// documented in blocks, like the block store's.
+	prunedBlocks       int64
 	compact            bool
 	compactionInterval int64
 }
@@ -81,6 +83,11 @@ func (txi *TxIndex) Prune(retainHeight int64) (int64, int64, error) {
 	}
 	if lastRetainHeight == 0 {
 		lastRetainHeight = 1
+	}
+	// Keep the retain height monotonic, so pruned blocks are never counted twice
+	// toward the compaction interval.
+	if retainHeight <= lastRetainHeight {
+		return 0, lastRetainHeight, nil
 	}
 
 	// Deletion batching helpers
@@ -191,7 +198,6 @@ func (txi *TxIndex) Prune(retainHeight int64) (int64, int64, error) {
 				if err := flush(batch); err != nil {
 					return 0, lastRetainHeight, err
 				}
-				txi.totalPrunedKeys += int64(deleted)
 				deleted = 0
 				batch = newBatch()
 			}
@@ -200,7 +206,6 @@ func (txi *TxIndex) Prune(retainHeight int64) (int64, int64, error) {
 			if err := flush(batch); err != nil {
 				return 0, lastRetainHeight, err
 			}
-			txi.totalPrunedKeys += int64(deleted)
 		}
 
 		// Resume iteration right AFTER the last height key we processed
@@ -233,13 +238,13 @@ func (txi *TxIndex) Prune(retainHeight int64) (int64, int64, error) {
 	if err := flush(batch); err != nil {
 		return 0, lastRetainHeight, err
 	}
-	txi.totalPrunedKeys += 1
+	txi.prunedBlocks += retainHeight - lastRetainHeight
 
-	if txi.compact && txi.totalPrunedKeys >= txi.compactionInterval {
+	if txi.compact && txi.prunedBlocks >= txi.compactionInterval {
 		if err := db.CompactSharded256(txi.store, "txindex prune"); err != nil {
 			txi.log.Error("compaction failed", "err", err)
 		}
-		txi.totalPrunedKeys = 0
+		txi.prunedBlocks = 0
 	}
 
 	return affectedHeights, retainHeight, nil
