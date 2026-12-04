@@ -160,3 +160,88 @@ func TestLateDuplicatePrecommitSkipsVerification(t *testing.T) {
 	require.False(t, added)
 	require.Equal(t, []byte("extension"), cs.LastCommit.GetByIndex(1).Extension)
 }
+
+// A repeated current-height precommit is dropped as a duplicate without a second signature check or ABCI call.
+func TestCurrentDuplicatePrecommitSkipsVerification(t *testing.T) {
+	app := abcimocks.NewApplication(t)
+	cs, validators, hash := lastCommitVoteState(t, app)
+	cs.Height--
+	cs.Step = cstypes.RoundStepPrecommit
+	cs.state.Validators = cs.LastValidators
+	vote, err := validators[1].signVote(cmtproto.PrecommitType, hash, types.PartSetHeader{Total: 1, Hash: hash}, []byte("extension"), []byte("non-rp"), true)
+	require.NoError(t, err)
+	app.On("VerifyVoteExtension", mock.Anything, mock.Anything).Return(&abci.ResponseVerifyVoteExtension{Status: abci.ResponseVerifyVoteExtension_ACCEPT}, nil).Once()
+	added, err := cs.addVote(vote, "current-peer")
+	require.NoError(t, err)
+	require.True(t, added)
+
+	duplicate := vote.Copy()
+	duplicate.Extension = []byte("unsigned extension")
+	added, err = cs.addVote(duplicate, "other-peer")
+	require.NoError(t, err)
+	require.False(t, added)
+	require.Equal(t, []byte("extension"), cs.Votes.Precommits(vote.Round).GetByIndex(1).Extension)
+}
+
+func TestVoteSetHas(t *testing.T) {
+	app := abcimocks.NewApplication(t)
+	cs, validators, hash := lastCommitVoteState(t, app)
+	held := cs.LastCommit.GetByIndex(0)
+	other, err := validators[1].signVote(cmtproto.PrecommitType, hash, types.PartSetHeader{Total: 1, Hash: hash}, []byte("extension"), []byte("non-rp"), true)
+	require.NoError(t, err)
+	resigned := held.Copy()
+	resigned.Signature = other.Signature
+
+	tests := []struct {
+		name string
+		set  *types.VoteSet
+		vote *types.Vote
+		want bool
+	}{
+		{name: "held vote", set: cs.LastCommit, vote: held, want: true},
+		{name: "missing vote", set: cs.LastCommit, vote: other},
+		{name: "different signature", set: cs.LastCommit, vote: resigned},
+		{name: "nil set", vote: held},
+		{name: "index past the set", set: cs.LastCommit, vote: withIndex(held, int32(cs.LastCommit.Size()))},
+		{name: "negative index", set: cs.LastCommit, vote: withIndex(held, -1)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, voteSetHas(tc.set, tc.vote))
+		})
+	}
+}
+
+func withIndex(vote *types.Vote, index int32) *types.Vote {
+	v := vote.Copy()
+	v.ValidatorIndex = index
+	return v
+}
+
+func TestShortVoteSetIsLazy(t *testing.T) {
+	app := abcimocks.NewApplication(t)
+	cs, _, _ := lastCommitVoteState(t, app)
+	require.Equal(t, cs.LastCommit.StringShort(), shortVoteSet{cs.LastCommit}.String())
+}
+
+func BenchmarkDuplicateCurrentPrecommit(b *testing.B) {
+	app := abcimocks.NewApplication(b)
+	app.On("VerifyVoteExtension", mock.Anything, mock.Anything).Return(&abci.ResponseVerifyVoteExtension{Status: abci.ResponseVerifyVoteExtension_ACCEPT}, nil).Maybe()
+	cs, validators := randStateWithApp(4, app, false)
+	b.Cleanup(func() { _ = cs.eventBus.Stop() })
+	cs.state.ConsensusParams.ABCI.VoteExtensionsEnableHeight = cs.Height
+	cs.Step = cstypes.RoundStepPrecommit
+	hash := bytes.Repeat([]byte{1}, 32)
+	vote, err := validators[1].signVote(cmtproto.PrecommitType, hash, types.PartSetHeader{Total: 1, Hash: hash}, []byte("extension"), []byte("non-rp"), true)
+	require.NoError(b, err)
+	added, err := cs.addVote(vote, "peer")
+	require.NoError(b, err)
+	require.True(b, added)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := cs.addVote(vote, "peer"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
