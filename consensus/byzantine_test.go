@@ -235,24 +235,20 @@ func TestByzantinePrevoteEquivocation(t *testing.T) {
 		}
 	}
 
-	// start the consensus reactors
-	for i := 0; i < nValidators; i++ {
-		s := reactors[i].conS.GetState()
-		reactors[i].SwitchToConsensus(s, false)
-	}
-	defer stopConsensusNet(log.TestingLogger(), reactors, eventBuses)
-
 	// Evidence should be submitted and committed at the third height but
 	// we will check the first six just in case
 	evidenceFromEachValidator := make([]types.Evidence, nValidators)
 	subErrCh := make(chan error, nValidators)
 
 	wg := new(sync.WaitGroup)
+	readersReady := new(sync.WaitGroup)
 	for i := 0; i < nValidators; i++ {
 		wg.Add(1)
+		readersReady.Add(1)
 		go func(i int) {
 			defer wg.Done()
 			sub := blocksSubs[i]
+			readersReady.Done()
 			for {
 				select {
 				case msg := <-sub.Out():
@@ -270,6 +266,15 @@ func TestByzantinePrevoteEquivocation(t *testing.T) {
 			}
 		}(i)
 	}
+	readersReady.Wait()
+
+	// Start producing blocks only after every subscription reader is running.
+	// Mock tickers can otherwise fill the event buffer before the readers start.
+	for i := 0; i < nValidators; i++ {
+		s := reactors[i].conS.GetState()
+		reactors[i].SwitchToConsensus(s, false)
+	}
+	defer stopConsensusNet(log.TestingLogger(), reactors, eventBuses)
 
 	done := make(chan struct{})
 	go func() {
