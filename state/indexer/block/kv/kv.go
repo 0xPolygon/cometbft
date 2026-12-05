@@ -47,6 +47,11 @@ type BlockerIndexer struct {
 	totalPrunedHeights int64
 	compact            bool
 	compactionInterval int64
+
+	// compactStore and compactPrefix locate the index's keys in the parent DB
+	// when store is a prefix view of it.
+	compactStore  dbm.DB
+	compactPrefix []byte
 }
 
 type BlockIndexerOption func(*BlockerIndexer)
@@ -56,6 +61,19 @@ func WithCompaction(compact bool, compactionInterval int64) BlockIndexerOption {
 	return func(bs *BlockerIndexer) {
 		bs.compact = compact
 		bs.compactionInterval = compactionInterval
+	}
+}
+
+// WithCompactionPrefix makes compaction cover only the keys under prefix in
+// parent, for an index whose store is dbm.NewPrefixDB(parent, prefix). A nil
+// parent or an empty prefix leaves the default whole-store compaction in place.
+func WithCompactionPrefix(parent dbm.DB, prefix []byte) BlockIndexerOption {
+	return func(bs *BlockerIndexer) {
+		if parent == nil || len(prefix) == 0 {
+			return
+		}
+		bs.compactStore = parent
+		bs.compactPrefix = bytes.Clone(prefix)
 	}
 }
 
@@ -196,11 +214,19 @@ func (idx *BlockerIndexer) Prune(retainHeight int64) (int64, int64, error) {
 	idx.totalPrunedHeights += int64(deleted)
 
 	if idx.compact && idx.totalPrunedHeights >= idx.compactionInterval {
-		_ = db.CompactSharded256(idx.store, "block indexer")
+		idx.compactIndex()
 		idx.totalPrunedHeights = 0
 	}
 
 	return int64(affectedHeights), retainHeight, err
+}
+
+func (idx *BlockerIndexer) compactIndex() {
+	if idx.compactStore != nil {
+		_ = db.CompactUnderPrefix(idx.compactStore, idx.compactPrefix, "block indexer")
+		return
+	}
+	_ = db.CompactSharded256(idx.store, "block indexer")
 }
 
 func (idx *BlockerIndexer) SetRetainHeight(retainHeight int64) error {
