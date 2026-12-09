@@ -104,6 +104,7 @@ type Switch struct {
 	unconditionalPeerIDs map[ID]struct{}
 
 	transport Transport
+	idle      *inboundRotation
 
 	filterTimeout time.Duration
 	peerFilters   []PeerFilterFunc
@@ -145,6 +146,10 @@ func NewSwitch(
 		persistentPeersAddrs: make([]*NetAddress, 0),
 		unconditionalPeerIDs: make(map[ID]struct{}),
 		mlc:                  newMetricsLabelCache(),
+	}
+
+	if cfg.InboundPeerIdleTimeout > 0 {
+		sw.idle = newInboundRotation(cfg.PrivatePeerIDs)
 	}
 
 	// Ensure we have a completely undeterministic PRNG.
@@ -254,6 +259,10 @@ func (sw *Switch) OnStart() error {
 		if err != nil {
 			return fmt.Errorf("failed to start %v: %w", reactor, err)
 		}
+	}
+
+	if sw.idle != nil {
+		go sw.rotateInboundRoutine()
 	}
 
 	// Start accepting Peers.
@@ -995,6 +1004,10 @@ func (sw *Switch) filterPeer(p Peer) error {
 		return ErrRejected{id: p.ID(), isDuplicate: true}
 	}
 
+	if sw.idle != nil && !p.IsOutbound() && sw.idle.cooling(p.ID(), time.Now()) && !sw.protectedInbound(p) {
+		return ErrRejected{id: p.ID(), err: errors.New("inbound peer reconnect cooldown"), isFiltered: true}
+	}
+
 	errc := make(chan error, len(sw.peerFilters))
 
 	for _, f := range sw.peerFilters {
@@ -1032,6 +1045,10 @@ func (sw *Switch) addPeer(p Peer) error {
 		// XXX should this return an error or just log and terminate?
 		sw.Logger.Error("Won't start a peer - switch is not running", "peer", p)
 		return nil
+	}
+
+	if native, ok := p.(*peer); ok && sw.idle != nil && !p.IsOutbound() {
+		native.activity = &inboundActivity{connected: time.Now()}
 	}
 
 	// Add some data to the peer, which is required by reactors.
