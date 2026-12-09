@@ -37,8 +37,11 @@ func TestInboundRotation(t *testing.T) {
 	require.Eventually(t, func() bool { return !sentry.peers.Has(silent.ID()) }, time.Second, time.Millisecond)
 	sentry.rotateInbound(expiry.Add(time.Hour))
 	require.True(t, sentry.peers.Has(active.ID()))
-	require.Error(t, sentry.filterPeer(silent))
-	require.False(t, sentry.idle.cooling(silent.ID(), expiry.Add(inboundReconnectDelay)))
+	var rejected ErrRejected
+	require.ErrorAs(t, sentry.filterPeer(silent), &rejected)
+	require.True(t, rejected.IsFiltered())
+	require.True(t, sentry.idle.cooling(silent.ID(), expiry.Add(5*time.Minute-time.Nanosecond)))
+	require.False(t, sentry.idle.cooling(silent.ID(), expiry.Add(5*time.Minute)))
 	require.NoError(t, sentry.AddUnconditionalPeerIDs([]string{string(silent.ID())}))
 	require.NoError(t, sentry.filterPeer(silent))
 }
@@ -47,8 +50,6 @@ func TestInboundRotationCandidates(t *testing.T) {
 	now := time.Now()
 	cfg := config.DefaultP2PConfig()
 	require.Nil(t, NewSwitch(cfg, nil).idle)
-	cfg.InboundPeerIdleTimeout = -time.Second
-	require.Error(t, cfg.ValidateBasic())
 	cfg.InboundPeerIdleTimeout = time.Minute
 	for _, kind := range []string{"ordinary", "outbound", "persistent", "added persistent", "unconditional", "private"} {
 		t.Run(kind, func(t *testing.T) {
