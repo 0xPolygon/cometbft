@@ -29,3 +29,18 @@ func TestP2PTimeoutValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestInboundRotationTimeout(t *testing.T) {
+	for _, timeout := range []time.Duration{-time.Nanosecond, 0, 10 * time.Minute} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.P2P.InboundPeerIdleTimeout = timeout
+			err := cfg.ValidateBasic()
+			if timeout < 0 {
+				require.ErrorContains(t, err, "inbound_peer_idle_timeout")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}

@@ -585,6 +585,8 @@ type P2PConfig struct {
 	// Maximum number of inbound peers
 	MaxNumInboundPeers int `mapstructure:"max_num_inbound_peers"`
 
+	InboundPeerIdleTimeout time.Duration `mapstructure:"inbound_peer_idle_timeout"`
+
 	// Maximum number of outbound peers to connect to, excluding persistent peers
 	MaxNumOutboundPeers int `mapstructure:"max_num_outbound_peers"`
 
@@ -676,6 +678,9 @@ func (cfg *P2PConfig) AddrBookFile() string {
 // ValidateBasic performs basic validation (checking param bounds, etc.) and
 // returns an error if any check fails.
 func (cfg *P2PConfig) ValidateBasic() error {
+	if cfg.InboundPeerIdleTimeout < 0 {
+		return errors.New("inbound_peer_idle_timeout cannot be negative")
+	}
 	if cfg.MaxNumInboundPeers < 0 {
 		return errors.New("max_num_inbound_peers can't be negative")
 	}

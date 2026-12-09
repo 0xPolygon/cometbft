@@ -87,7 +87,8 @@ type peer struct {
 
 	// raw peerConn and the multiplex connection
 	peerConn
-	mconn *cmtconn.MConnection
+	mconn    *cmtconn.MConnection
+	activity *inboundActivity
 
 	// cached RemoteIP(), resolved at most once. RemoteIP is called
 	// concurrently in practice (this reactor's own receive goroutine, the
@@ -460,6 +461,9 @@ func createMConnection(
 			if err != nil {
 				panic(fmt.Errorf("unwrapping message: %s", err))
 			}
+		}
+		if p.activity != nil {
+			p.activity.received.Store(int64(time.Since(p.activity.connected)))
 		}
 		p.metrics.PeerReceiveBytesTotal.With(labels...).Add(float64(len(msgBytes)))
 		p.metrics.MessageReceiveBytesTotal.With("message_type", p.mlc.ValueToMetricLabel(msg)).Add(float64(len(msgBytes)))
