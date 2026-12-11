@@ -3,6 +3,7 @@ package consensus
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -705,7 +706,16 @@ func testHandshakeReplay(t *testing.T, config *cfg.Config, nBlocks int, mode uin
 	// now start the app using the handshake - it should sync
 	genDoc, err := sm.MakeGenesisDocFromFile(testConfig.GenesisFile())
 	require.NoError(t, err)
+	// start from a genesis doc without app state, as a restarted node does, and
+	// count how often the handshake needs the app state back
+	appState := genDoc.AppState
+	genDoc.AppState = nil
+	appStateLoads := 0
 	handshaker := NewHandshaker(stateStore, state, store, genDoc)
+	handshaker.SetGenesisAppStateLoader(func() (json.RawMessage, error) {
+		appStateLoads++
+		return appState, nil
+	})
 	proxyApp := proxy.NewAppConns(clientCreator2, proxy.NopMetrics())
 	if err := proxyApp.Start(); err != nil {
 		t.Fatalf("Error starting proxy app connections: %v", err)
@@ -719,6 +729,11 @@ func testHandshakeReplay(t *testing.T, config *cfg.Config, nBlocks int, mode uin
 
 	// perform the replay protocol to sync Tendermint and the application
 	err = handshaker.Handshake(proxyApp)
+	if nBlocks == 0 {
+		require.Equal(t, 1, appStateLoads, "InitChain needs the genesis app state")
+	} else {
+		require.Zero(t, appStateLoads, "an app with state doesn't need the genesis app state")
+	}
 	if expectError {
 		require.Error(t, err)
 		// finish the test early
