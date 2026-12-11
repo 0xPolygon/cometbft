@@ -11,7 +11,7 @@ check() {
 	shift 2
 
 	local actual
-	actual=$(printf '%s\n' "$@" | "$selector")
+	actual=$(printf '%s\0' "$@" | "$selector")
 	if [[ "$actual" != "$expected" ]]; then
 		echo "$name: expected $expected, got $actual" >&2
 		exit 1
@@ -22,6 +22,7 @@ check false empty
 check false unit-test consensus/state_test.go
 check false unit-tests consensus/state_test.go p2p/peer_test.go
 check true production-go consensus/state.go
+check true unusual-production-go consensus/é.go
 check true mixed consensus/state_test.go consensus/state.go
 check true e2e-go test/e2e/runner/runner_test.go
 check true e2e-config test/e2e/networks/ci.toml

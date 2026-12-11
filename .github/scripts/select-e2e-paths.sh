@@ -2,19 +2,19 @@
 
 set -euo pipefail
 
-while IFS= read -r path; do
+selected=false
+
+while IFS= read -r -d '' path; do
 	case "$path" in
 	test/e2e/* | go.mod | go.sum)
-		echo true
-		exit 0
+		selected=true
 		;;
 	*.go)
 		if [[ "$path" != *_test.go ]]; then
-			echo true
-			exit 0
+			selected=true
 		fi
 		;;
 	esac
 done
 
-echo false
+echo "$selected"

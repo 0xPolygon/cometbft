@@ -26,8 +26,13 @@ jobs:
           if [ "$EVENT_NAME" = 'workflow_dispatch' ]; then
             selected=true
           elif git cat-file -e "$BASE_SHA^{commit}" && git cat-file -e "$HEAD_SHA^{commit}"; then
-            selected=$(git diff --no-renames --name-only --diff-filter=AMCD "$BASE_SHA" "$HEAD_SHA" |
-              .github/scripts/select-e2e-paths.sh)
+            diff_base=$BASE_SHA
+            if [ "$EVENT_NAME" = 'pull_request' ]; then
+              diff_base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+            fi
+            paths_file="$RUNNER_TEMP/e2e-changed-paths"
+            git diff -z --no-renames --name-only --diff-filter=AMCDT "$diff_base" "$HEAD_SHA" > "$paths_file"
+            selected=$(.github/scripts/select-e2e-paths.sh < "$paths_file")
           else
             selected=true
           fi
