@@ -12,7 +12,7 @@ jobs:
   changes-routing:
     runs-on: ubuntu-latest
     outputs:
-      go: ${{ steps.route.outputs.go }}
+      e2e: ${{ steps.route.outputs.e2e }}
     steps:
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@f27caffdd0fb9b13f4fc191c016bb4e0632844af # v6
@@ -20,21 +20,25 @@ jobs:
         with:
           PATTERNS: |
             **/**.go
+            test/e2e/**
+          FILES: |
             go.mod
             go.sum
+          FORMAT: json
       - id: route
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ "$EVENT_NAME" = 'workflow_dispatch' ]; then
-            echo "go=true" >> "$GITHUB_OUTPUT"
+            selected=true
           else
-            echo "go=${GIT_DIFF:+true}" >> "$GITHUB_OUTPUT"
+            selected=$(jq -r '.[]' <<< "${GIT_DIFF:-[]}" | .github/scripts/select-e2e-paths.sh)
           fi
+          echo "e2e=$selected" >> "$GITHUB_OUTPUT"
 
   e2e-test:
     needs: changes-routing
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes-routing.result != 'success' || needs.changes-routing.outputs.go == 'true') }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes-routing.result != 'success' || needs.changes-routing.outputs.e2e == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
