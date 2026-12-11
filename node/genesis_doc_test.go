@@ -159,11 +159,12 @@ func TestLoadGenesisAppStateMissing(t *testing.T) {
 }
 
 // handshakeAppState runs doHandshake against an app at the given height and
-// returns the app state InitChain received, if it was called.
-func handshakeAppState(t *testing.T, appHeight int64) (json.RawMessage, bool) {
+// returns the app state InitChain received, whether it was called, and how many
+// times the full genesis doc was read during the handshake.
+func handshakeAppState(t *testing.T, appHeight int64) (json.RawMessage, bool, int) {
 	t.Helper()
 	genDoc := testGenesisDoc(t)
-	stateDB := dbm.NewMemDB()
+	stateDB := newCountingDB()
 	_, _, err := LoadStateFromDBOrGenesisDocProvider(stateDB, providerOf(genDoc))
 	require.NoError(t, err)
 	state, restarted, err := LoadStateFromDBOrGenesisDocProvider(stateDB, failingProvider(t))
@@ -186,23 +187,24 @@ func handshakeAppState(t *testing.T, appHeight int64) (json.RawMessage, bool) {
 
 	stateStore := sm.NewStore(stateDB, sm.StoreOptions{})
 	blockStore := store.NewBlockStore(dbm.NewMemDB())
+	stateDB.gets = map[string]int{}
 	err = doHandshake(context.Background(), stateStore, stateDB, state, blockStore, restarted,
 		types.NopEventBus{}, proxyApp, log.NewNopLogger())
-	if appHeight == 0 {
-		require.NoError(t, err)
-	}
-	return got, called
+	require.NoError(t, err)
+	return got, called, stateDB.gets[string(genesisDocKey)]
 }
 
 func TestHandshakeLoadsGenesisAppStateForInitChain(t *testing.T) {
-	got, called := handshakeAppState(t, 0)
+	got, called, fullReads := handshakeAppState(t, 0)
 	require.True(t, called)
 	require.True(t, bytes.Equal(testGenesisDoc(t).AppState, got), "InitChain app state: %s", got)
+	require.Equal(t, 1, fullReads)
 }
 
 func TestHandshakeSkipsGenesisAppStateWithoutInitChain(t *testing.T) {
-	_, called := handshakeAppState(t, 5)
+	_, called, fullReads := handshakeAppState(t, 5)
 	require.False(t, called)
+	require.Zero(t, fullReads)
 }
 
 func TestHandshakeFailsWithoutStoredGenesisAppState(t *testing.T) {
