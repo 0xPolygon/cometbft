@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 
 type countingDB struct {
 	dbm.DB
+	mtx  sync.Mutex
 	gets map[string]int
 }
 
@@ -37,8 +39,22 @@ func newCountingDB() *countingDB {
 }
 
 func (db *countingDB) Get(key []byte) ([]byte, error) {
+	db.mtx.Lock()
 	db.gets[string(key)]++
+	db.mtx.Unlock()
 	return db.DB.Get(key)
+}
+
+func (db *countingDB) getsOf(key []byte) int {
+	db.mtx.Lock()
+	defer db.mtx.Unlock()
+	return db.gets[string(key)]
+}
+
+func (db *countingDB) resetGets() {
+	db.mtx.Lock()
+	defer db.mtx.Unlock()
+	db.gets = map[string]int{}
 }
 
 func testGenesisDoc(t *testing.T) *types.GenesisDoc {
@@ -105,14 +121,14 @@ func TestLoadGenesisDocRestartSkipsAppState(t *testing.T) {
 	db := newCountingDB()
 	_, _, err := LoadStateFromDBOrGenesisDocProvider(db, providerOf(genDoc))
 	require.NoError(t, err)
-	db.gets = map[string]int{}
+	db.resetGets()
 
 	state, got, err := LoadStateFromDBOrGenesisDocProvider(db, failingProvider(t))
 	require.NoError(t, err)
 	requireSameGenesisButAppState(t, genDoc, got)
 	require.Equal(t, genDoc.ChainID, state.ChainID)
-	require.Zero(t, db.gets[string(genesisDocKey)])
-	require.Equal(t, 1, db.gets[string(genesisDocNoAppStateKey)])
+	require.Zero(t, db.getsOf(genesisDocKey))
+	require.Equal(t, 1, db.getsOf(genesisDocNoAppStateKey))
 }
 
 func TestLoadGenesisDocUpgradedDB(t *testing.T) {
@@ -124,13 +140,13 @@ func TestLoadGenesisDocUpgradedDB(t *testing.T) {
 	_, got, err := LoadStateFromDBOrGenesisDocProvider(db, failingProvider(t))
 	require.NoError(t, err)
 	requireSameGenesisButAppState(t, genDoc, got)
-	require.Equal(t, 1, db.gets[string(genesisDocKey)])
+	require.Equal(t, 1, db.getsOf(genesisDocKey))
 
-	db.gets = map[string]int{}
+	db.resetGets()
 	_, got, err = LoadStateFromDBOrGenesisDocProvider(db, failingProvider(t))
 	require.NoError(t, err)
 	requireSameGenesisButAppState(t, genDoc, got)
-	require.Zero(t, db.gets[string(genesisDocKey)])
+	require.Zero(t, db.getsOf(genesisDocKey))
 
 	full, err := loadGenesisDoc(db)
 	require.NoError(t, err)
@@ -187,11 +203,11 @@ func handshakeAppState(t *testing.T, appHeight int64) (json.RawMessage, bool, in
 
 	stateStore := sm.NewStore(stateDB, sm.StoreOptions{})
 	blockStore := store.NewBlockStore(dbm.NewMemDB())
-	stateDB.gets = map[string]int{}
+	stateDB.resetGets()
 	err = doHandshake(context.Background(), stateStore, stateDB, state, blockStore, restarted,
 		types.NopEventBus{}, proxyApp, log.NewNopLogger())
 	require.NoError(t, err)
-	return got, called, stateDB.gets[string(genesisDocKey)]
+	return got, called, stateDB.getsOf(genesisDocKey)
 }
 
 func TestHandshakeLoadsGenesisAppStateForInitChain(t *testing.T) {
