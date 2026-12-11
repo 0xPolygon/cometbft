@@ -15,24 +15,21 @@ jobs:
       e2e: ${{ steps.route.outputs.e2e }}
     steps:
       - uses: actions/checkout@v7
-      - uses: technote-space/get-diff-action@f27caffdd0fb9b13f4fc191c016bb4e0632844af # v6
-        if: github.event_name != 'workflow_dispatch'
         with:
-          PATTERNS: |
-            **/**.go
-            test/e2e/**
-          FILES: |
-            go.mod
-            go.sum
-          FORMAT: json
+          fetch-depth: 0
       - id: route
         env:
           EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           if [ "$EVENT_NAME" = 'workflow_dispatch' ]; then
             selected=true
+          elif git cat-file -e "$BASE_SHA^{commit}" && git cat-file -e "$HEAD_SHA^{commit}"; then
+            selected=$(git diff --no-renames --name-only --diff-filter=AMCD "$BASE_SHA" "$HEAD_SHA" |
+              .github/scripts/select-e2e-paths.sh)
           else
-            selected=$(jq -r '.[]' <<< "${GIT_DIFF:-[]}" | .github/scripts/select-e2e-paths.sh)
+            selected=true
           fi
           echo "e2e=$selected" >> "$GITHUB_OUTPUT"
 
