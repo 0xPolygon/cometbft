@@ -234,3 +234,43 @@ func TestFindSmallestValueWithBrokenKeys_SentinelKeyDoesNotChangeResult(t *testi
 	require.NoError(t, err)
 	require.Equal(t, []byte("v"), v)
 }
+
+func TestCompactUnderPrefix_ContiguousShardsWithinPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		prefix, end []byte
+	}{
+		{[]byte("block_events"), []byte("block_eventt")},
+		{[]byte{0x01, 0xff}, []byte{0x02}},
+		{[]byte{0xff, 0xff}, nil},
+	} {
+		t.Run(fmt.Sprintf("%x", tc.prefix), func(t *testing.T) {
+			var ranges [][2][]byte
+			t.Cleanup(swapCompactAndLog(func(_ dbm.DB, start, end []byte, _ string) error {
+				ranges = append(ranges, [2][]byte{bytes.Clone(start), bytes.Clone(end)})
+				return nil
+			}))
+			require.NoError(t, CompactUnderPrefix(dbm.NewMemDB(), tc.prefix, "test"))
+
+			require.Len(t, ranges, 256)
+			require.Equal(t, tc.prefix, ranges[0][0])
+			require.Equal(t, tc.end, ranges[255][1])
+			for i := 1; i < len(ranges); i++ {
+				require.Equal(t, ranges[i-1][1], ranges[i][0], "shard %d does not start where %d ended", i, i-1)
+				require.True(t, bytes.HasPrefix(ranges[i][0], tc.prefix))
+			}
+		})
+	}
+}
+
+func TestCompactUnderPrefix_Errors(t *testing.T) {
+	require.Error(t, CompactUnderPrefix(dbm.NewMemDB(), nil, "test"))
+
+	calls := 0
+	restore := swapCompactAndLog(func(dbm.DB, []byte, []byte, string) error {
+		calls++
+		return fmt.Errorf("boom")
+	})
+	defer restore()
+	require.Error(t, CompactUnderPrefix(dbm.NewMemDB(), []byte("p"), "test"))
+	require.Equal(t, 1, calls)
+}

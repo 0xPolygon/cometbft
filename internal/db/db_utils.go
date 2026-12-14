@@ -199,6 +199,48 @@ func CompactSharded256(db dbm.DB, label string) error {
 	return nil
 }
 
+// CompactUnderPrefix compacts only the keys of db that start with prefix, in 256
+// shards keyed by the byte after the prefix. A prefix.DB hands Compact ranges to
+// its parent unprefixed, so compacting through it would cover the whole parent.
+func CompactUnderPrefix(db dbm.DB, prefix []byte, label string) error {
+	if len(prefix) == 0 {
+		return fmt.Errorf("prefix must be non-empty")
+	}
+	startAll := time.Now()
+
+	for b := 0; b < 256; b++ {
+		start := append(append([]byte{}, prefix...), byte(b))
+		if b == 0 {
+			start = append([]byte{}, prefix...) // also covers the bare prefix key
+		}
+		end := prefixEnd(prefix)
+		if b < 255 {
+			end = append(append([]byte{}, prefix...), byte(b+1))
+		}
+
+		shardLabel := fmt.Sprintf("%s shard %02x", label, b)
+		if err := compactAndLog(db, start, end, shardLabel); err != nil {
+			return err
+		}
+	}
+
+	log.Printf("compaction %s prefix %s ALL SHARDS DONE in %s", label, prettyKey(prefix), time.Since(startAll))
+	return nil
+}
+
+// prefixEnd returns the smallest key greater than every key starting with
+// prefix, or nil (end of keyspace) when the prefix is all 0xff.
+func prefixEnd(prefix []byte) []byte {
+	end := append([]byte{}, prefix...)
+	for i := len(end) - 1; i >= 0; i-- {
+		if end[i] < 0xff {
+			end[i]++
+			return end[:i+1]
+		}
+	}
+	return nil
+}
+
 // CompactAndLog compacts [start, limit) and logs the range and duration.
 func CompactAndLog(db dbm.DB, start, limit []byte, label string) error {
 	time.Sleep(WaitTimeBetweenCompactions)
