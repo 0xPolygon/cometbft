@@ -264,6 +264,8 @@ func TestSwitchPeerFilter(t *testing.T) {
 		onPeerError:  sw.StopPeerForError,
 		isPersistent: sw.isPersistentPeerID,
 		reactorsByCh: sw.reactorsByCh,
+		mlc:          sw.mlc,
+		metrics:      sw.metrics,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -313,6 +315,8 @@ func TestSwitchPeerFilterTimeout(t *testing.T) {
 		onPeerError:  sw.StopPeerForError,
 		isPersistent: sw.isPersistentPeerID,
 		reactorsByCh: sw.reactorsByCh,
+		mlc:          sw.mlc,
+		metrics:      sw.metrics,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -344,6 +348,8 @@ func TestSwitchPeerFilterDuplicate(t *testing.T) {
 		onPeerError:  sw.StopPeerForError,
 		isPersistent: sw.isPersistentPeerID,
 		reactorsByCh: sw.reactorsByCh,
+		mlc:          sw.mlc,
+		metrics:      sw.metrics,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -394,6 +400,8 @@ func TestSwitchStopsNonPersistentPeerOnError(t *testing.T) {
 		onPeerError:  sw.StopPeerForError,
 		isPersistent: sw.isPersistentPeerID,
 		reactorsByCh: sw.reactorsByCh,
+		mlc:          sw.mlc,
+		metrics:      sw.metrics,
 	})
 	require.Nil(err)
 

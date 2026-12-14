@@ -43,36 +43,49 @@ type Metrics struct {
 }
 
 type metricsLabelCache struct {
-	mtx               *sync.RWMutex
-	messageLabelNames map[reflect.Type]string
+	mtx          *sync.RWMutex
+	messageTypes map[reflect.Type]*messageTypeBytes
 }
 
-// ValueToMetricLabel is a method that is used to produce a prometheus label value of the golang
-// type that is passed in.
-// This method uses a map on the Metrics struct so that each label name only needs
-// to be produced once to prevent expensive string operations.
-func (m *metricsLabelCache) ValueToMetricLabel(i interface{}) string {
+// messageType returns the byte counters of the golang type that is passed in,
+// labeled with a prometheus-safe form of the type name. Each label is built
+// once per type to avoid the regexp and string formatting on every message.
+func (m *metricsLabelCache) messageType(i interface{}) *messageTypeBytes {
 	t := reflect.TypeOf(i)
 	m.mtx.RLock()
-
-	if s, ok := m.messageLabelNames[t]; ok {
-		m.mtx.RUnlock()
-		return s
-	}
+	b, ok := m.messageTypes[t]
 	m.mtx.RUnlock()
+	if ok {
+		return b
+	}
+	return m.addMessageType(t)
+}
 
-	s := t.String()
-	ss := valueToLabelRegexp.FindStringSubmatch(s)
-	l := fmt.Sprintf("%s_%s", ss[1], ss[2])
+func (m *metricsLabelCache) addMessageType(t reflect.Type) *messageTypeBytes {
 	m.mtx.Lock()
 	defer m.mtx.Unlock()
-	m.messageLabelNames[t] = l
-	return l
+	// Another peer may have added it since messageType released the read lock,
+	// and its counters can already hold bytes.
+	if b, ok := m.messageTypes[t]; ok {
+		return b
+	}
+	ss := valueToLabelRegexp.FindStringSubmatch(t.String())
+	b := &messageTypeBytes{label: fmt.Sprintf("%s_%s", ss[1], ss[2])}
+	m.messageTypes[t] = b
+	return b
+}
+
+func (m *metricsLabelCache) flush(metrics *Metrics) {
+	m.mtx.RLock()
+	defer m.mtx.RUnlock()
+	for _, b := range m.messageTypes {
+		b.flush(metrics)
+	}
 }
 
 func newMetricsLabelCache() *metricsLabelCache {
 	return &metricsLabelCache{
-		mtx:               &sync.RWMutex{},
-		messageLabelNames: map[reflect.Type]string{},
+		mtx:          &sync.RWMutex{},
+		messageTypes: map[reflect.Type]*messageTypeBytes{},
 	}
 }

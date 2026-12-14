@@ -124,7 +124,10 @@ type peer struct {
 
 	metrics       *Metrics
 	metricsTicker *time.Ticker
-	mlc           *metricsLabelCache
+	// metricsDone is closed once metricsReporter has made its final flush.
+	metricsDone chan struct{}
+	mlc         *metricsLabelCache
+	bytes       peerByteCounters
 
 	// When removal of a peer fails, we set this flag
 	removalAttemptFailed bool
@@ -149,6 +152,7 @@ func newPeer(
 		channels:      nodeInfo.(DefaultNodeInfo).Channels,
 		Data:          cmap.NewCMap(),
 		metricsTicker: time.NewTicker(metricsTickerDuration),
+		metricsDone:   make(chan struct{}),
 		metrics:       NopMetrics(),
 		mlc:           mlc,
 	}
@@ -280,7 +284,7 @@ func (p *peer) send(chID byte, msg proto.Message, sendFunc func(byte, []byte) bo
 	} else if !p.hasChannel(chID) {
 		return false
 	}
-	metricLabelValue := p.mlc.ValueToMetricLabel(msg)
+	msgType := p.mlc.messageType(msg)
 	if w, ok := msg.(Wrapper); ok {
 		msg = w.Wrap()
 	}
@@ -291,12 +295,7 @@ func (p *peer) send(chID byte, msg proto.Message, sendFunc func(byte, []byte) bo
 	}
 	res := sendFunc(chID, msgBytes)
 	if res {
-		labels := []string{
-			"peer_id", string(p.ID()),
-			"chID", fmt.Sprintf("%#x", chID),
-		}
-		p.metrics.PeerSendBytesTotal.With(labels...).Add(float64(len(msgBytes)))
-		p.metrics.MessageSendBytesTotal.With("message_type", metricLabelValue).Add(float64(len(msgBytes)))
+		p.countSent(chID, msgType, len(msgBytes))
 	}
 	return res
 }
@@ -401,6 +400,7 @@ func PeerMetrics(metrics *Metrics) PeerOption {
 }
 
 func (p *peer) metricsReporter() {
+	defer close(p.metricsDone)
 	for {
 		select {
 		case <-p.metricsTicker.C:
@@ -411,7 +411,9 @@ func (p *peer) metricsReporter() {
 			}
 
 			p.metrics.PeerPendingSendBytes.With("peer_id", string(p.ID())).Set(sendQueueSize)
+			p.flushByteMetrics()
 		case <-p.Quit():
+			p.flushByteMetrics()
 			return
 		}
 	}
@@ -451,18 +453,13 @@ func createMConnection(
 		if err != nil {
 			panic(fmt.Errorf("unmarshaling message: %s into type: %s", err, reflect.TypeOf(mt)))
 		}
-		labels := []string{
-			"peer_id", string(p.ID()),
-			"chID", fmt.Sprintf("%#x", chID),
-		}
 		if w, ok := msg.(Unwrapper); ok {
 			msg, err = w.Unwrap()
 			if err != nil {
 				panic(fmt.Errorf("unwrapping message: %s", err))
 			}
 		}
-		p.metrics.PeerReceiveBytesTotal.With(labels...).Add(float64(len(msgBytes)))
-		p.metrics.MessageReceiveBytesTotal.With("message_type", p.mlc.ValueToMetricLabel(msg)).Add(float64(len(msgBytes)))
+		p.countRecv(chID, p.mlc.messageType(msg), len(msgBytes))
 		reactor.Receive(Envelope{
 			ChannelID: chID,
 			Src:       p,
