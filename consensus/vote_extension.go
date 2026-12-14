@@ -26,12 +26,17 @@ func (cs *State) verifyVoteExtension(vote *types.Vote, validators *types.Validat
 	return err
 }
 
-// lastCommitHas reports whether LastCommit holds a vote with this signature from the same validator.
+// voteSetHas reports whether set holds a vote with this signature from the same validator.
 // A copy with a different extension is still not added, since AddVote compares signatures first.
-func (cs *State) lastCommitHas(vote *types.Vote) bool {
-	if vote.ValidatorIndex < 0 || int(vote.ValidatorIndex) >= cs.LastCommit.Size() {
+func voteSetHas(set *types.VoteSet, vote *types.Vote) bool {
+	if set == nil || vote.ValidatorIndex < 0 || int(vote.ValidatorIndex) >= set.Size() {
 		return false
 	}
-	existing := cs.LastCommit.GetByIndex(vote.ValidatorIndex)
+	existing := set.GetByIndex(vote.ValidatorIndex)
 	return existing != nil && bytes.Equal(existing.Signature, vote.Signature)
 }
+
+// shortVoteSet defers VoteSet.StringShort, which locks the set, until a log line is actually written.
+type shortVoteSet struct{ set *types.VoteSet }
+
+func (s shortVoteSet) String() string { return s.set.StringShort() }
