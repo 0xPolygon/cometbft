@@ -1,6 +1,7 @@
 package abcicli_test
 
 import (
+	"context"
 	"fmt"
 	"math/rand"
 	"net"
@@ -12,8 +13,6 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
-
-	"golang.org/x/net/context"
 
 	"github.com/cometbft/cometbft/libs/log"
 	cmtnet "github.com/cometbft/cometbft/libs/net"
