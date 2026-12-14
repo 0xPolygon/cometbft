@@ -2,9 +2,7 @@
 # Stage 1: Build environment - compiles the application and test node
 FROM cometbft/cometbft-db-testing:v0.14.3 AS build
 
-# Ensure the container uses the correct Go toolchain for go.mod
-# (resolves: go.mod requires go >= 1.23.12 but base image has 1.22.x)
-ENV GOTOOLCHAIN=go1.23.12+auto
+ENV GOTOOLCHAIN=go1.26.10
 
 # Set up build directory /src/cometbft
 ENV COMETBFT_BUILD_OPTIONS=badgerdb,boltdb,cleveldb,rocksdb
