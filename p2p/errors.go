@@ -3,6 +3,7 @@ package p2p
 import (
 	"fmt"
 	"net"
+	"time"
 )
 
 // ErrFilterTimeout indicates that a filter operation timed out.
@@ -188,4 +189,15 @@ type ErrCurrentlyDialingOrExistingAddress struct {
 
 func (e ErrCurrentlyDialingOrExistingAddress) Error() string {
 	return fmt.Sprintf("connection with %s has been established or dialed", e.Addr)
+}
+
+// ErrRedialCooldown is returned for an automatic dial of a persistent peer that
+// is still in its redial delay.
+type ErrRedialCooldown struct {
+	Addr string
+	Wait time.Duration
+}
+
+func (e ErrRedialCooldown) Error() string {
+	return fmt.Sprintf("%s dropped a short-lived connection, redialing it in %v", e.Addr, e.Wait)
 }

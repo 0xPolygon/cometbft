@@ -557,9 +557,10 @@ func (r *Reactor) dialPeer(addr *p2p.NetAddress) error {
 		}
 	}
 
-	err := r.Switch.DialPeerWithAddress(addr)
+	err := r.Switch.DialPeerAutomatically(addr)
 	if err != nil {
-		if _, ok := err.(p2p.ErrCurrentlyDialingOrExistingAddress); ok {
+		switch err.(type) {
+		case p2p.ErrCurrentlyDialingOrExistingAddress, p2p.ErrRedialCooldown:
 			return err
 		}
 

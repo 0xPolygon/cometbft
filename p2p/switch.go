@@ -92,6 +92,7 @@ type Switch struct {
 	peers         *PeerSet
 	dialing       *cmap.CMap
 	reconnecting  *cmap.CMap
+	shortLived    *shortLivedConns
 	nodeInfo      NodeInfo // our node info
 	nodeKey       *NodeKey // our node privkey
 	addrBook      AddrBook
@@ -139,6 +140,7 @@ func NewSwitch(
 		peers:                NewPeerSet(),
 		dialing:              cmap.NewCMap(),
 		reconnecting:         cmap.NewCMap(),
+		shortLived:           newShortLivedConns(shortLivedConnThreshold, shortLivedRedialBase),
 		metrics:              NopMetrics(),
 		transport:            transport,
 		filterTimeout:        defaultFilterTimeout,
@@ -357,6 +359,10 @@ func (sw *Switch) StopPeerForError(peer Peer, reason interface{}) {
 	}
 
 	sw.Logger.Error("Stopping peer for error", "peer", peer, "err", reason)
+	var uptime time.Duration
+	if peer.IsPersistent() {
+		uptime = peer.Status().Duration
+	}
 	sw.stopAndRemovePeer(peer, reason)
 
 	if peer.IsPersistent() {
@@ -369,7 +375,9 @@ func (sw *Switch) StopPeerForError(peer Peer, reason interface{}) {
 			sw.Logger.Info("Peer is no longer a configured persistent peer. Not reconnecting", "peer", peer)
 			return
 		}
-		go sw.reconnectToPeer(addr)
+		policy := sw.defaultReconnectPolicy()
+		policy.delay = sw.shortLived.redialDelay(peer.ID(), uptime, policy.persistentEvery)
+		go sw.reconnectToPeerWithPolicy(addr, policy)
 	}
 }
 
@@ -445,6 +453,9 @@ type reconnectPolicy struct {
 	backOffAttempts int
 	backOffBase     float64
 	persistentEvery time.Duration
+	// delay holds off the first redial, for a peer that just dropped a
+	// connection shortly after accepting it.
+	delay time.Duration
 }
 
 func (sw *Switch) defaultReconnectPolicy() reconnectPolicy {
@@ -534,6 +545,13 @@ func (sw *Switch) reconnectToPeerWithPolicy(addr *NetAddress, policy reconnectPo
 	defer sw.reconnecting.Delete(string(addr.ID))
 
 	start := time.Now()
+	if policy.delay > 0 {
+		sw.Logger.Info("Peer dropped a short-lived connection. Delaying reconnect", "addr", addr, "delay", policy.delay)
+		if !sw.waitToRedial(addr, policy.delay) {
+			sw.Logger.Info("Not reconnecting to peer", "addr", addr)
+			return
+		}
+	}
 	sw.Logger.Info("Reconnecting to peer", "addr", addr)
 
 	if sw.dialAtFixedInterval(addr, policy) {
@@ -761,8 +779,10 @@ func (sw *Switch) AddPersistentPeers(addrs []string) error {
 		return err
 	}
 	sw.peerCfgMtx.Lock()
+	defer sw.peerCfgMtx.Unlock()
 	sw.persistentPeersAddrs = netAddrs
-	sw.peerCfgMtx.Unlock()
+	// under peerCfgMtx, so a concurrent update can't prune by a stale list
+	sw.shortLived.retain(netAddrs)
 	return nil
 }
 
