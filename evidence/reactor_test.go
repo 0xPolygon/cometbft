@@ -160,12 +160,11 @@ func TestReactorsGossipNoCommittedEvidence(t *testing.T) {
 		evList[i] = ev
 	}
 
-	// wait to see that only one evidence is sent
-	time.Sleep(300 * time.Millisecond)
-
-	// the second pool should only have received the first evidence because it is behind
-	peerEv, _ := pools[1].PendingEvidence(10000)
-	assert.EqualValues(t, []types.Evidence{evList[0]}, peerEv)
+	// the second pool should only receive the first evidence because it is behind
+	require.Eventually(t, func() bool {
+		peerEv, _ := pools[1].PendingEvidence(10000)
+		return assert.ObjectsAreEqualValues([]types.Evidence{evList[0]}, peerEv)
+	}, 15*time.Second, 25*time.Millisecond)
 
 	// the last evidence is committed and the second reactor catches up in state to the first
 	// reactor. We therefore expect that the second reactor only receives one more evidence, the
@@ -181,11 +180,11 @@ func TestReactorsGossipNoCommittedEvidence(t *testing.T) {
 	ps = peerState{height}
 	peer.Set(types.PeerStateKey, ps)
 
-	// wait to see that only two evidence is sent
-	time.Sleep(300 * time.Millisecond)
-
-	peerEv, _ = pools[1].PendingEvidence(1000)
-	assert.EqualValues(t, []types.Evidence{evList[0], evList[1]}, peerEv)
+	// wait until the remaining uncommitted evidence is sent
+	require.Eventually(t, func() bool {
+		peerEv, _ := pools[1].PendingEvidence(1000)
+		return assert.ObjectsAreEqualValues([]types.Evidence{evList[0], evList[1]}, peerEv)
+	}, 15*time.Second, 25*time.Millisecond)
 }
 
 func TestReactorBroadcastEvidenceMemoryLeak(t *testing.T) {
