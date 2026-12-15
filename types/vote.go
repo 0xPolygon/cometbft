@@ -266,11 +266,11 @@ func (vote *Vote) VerifyVoteAndExtension(chainID string, pubKey crypto.PubKey) e
 		}
 
 		extSignBytes, nonRpExtSignBytes := VoteExtensionSignBytes(chainID, v)
-		if !pubKey.VerifySignature(extSignBytes, vote.ExtensionSignature) {
+		if !verifyExtSigOnce(pubKey, extSignBytes, vote.ExtensionSignature) {
 			return ErrVoteInvalidSignature
 		}
 
-		if !pubKey.VerifySignature(nonRpExtSignBytes, vote.NonRpExtensionSignature) {
+		if !verifyExtSigOnce(pubKey, nonRpExtSignBytes, vote.NonRpExtensionSignature) {
 			return ErrVoteInvalidSignature
 		}
 	}
@@ -278,17 +278,18 @@ func (vote *Vote) VerifyVoteAndExtension(chainID string, pubKey crypto.PubKey) e
 }
 
 // VerifyExtension checks whether the vote extension signature corresponds to the
-// given chain ID and public key.
+// given chain ID and public key. Signatures it accepts are remembered, so that
+// VerifyVoteAndExtension doesn't verify them again for the same key.
 func (vote *Vote) VerifyExtension(chainID string, pubKey crypto.PubKey) error {
 	if vote.Type != cmtproto.PrecommitType || vote.BlockID.IsZero() {
 		return nil
 	}
 	v := vote.ToProto()
 	extSignBytes, nonRpExtSignBytes := VoteExtensionSignBytes(chainID, v)
-	if !pubKey.VerifySignature(extSignBytes, vote.ExtensionSignature) {
+	if !verifyAndRememberExtSig(pubKey, extSignBytes, vote.ExtensionSignature) {
 		return ErrVoteInvalidSignature
 	}
-	if !pubKey.VerifySignature(nonRpExtSignBytes, vote.NonRpExtensionSignature) {
+	if !verifyAndRememberExtSig(pubKey, nonRpExtSignBytes, vote.NonRpExtensionSignature) {
 		return ErrVoteInvalidSignature
 	}
 	return nil
