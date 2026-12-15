@@ -302,6 +302,9 @@ addr_book_strict = {{ .P2P.AddrBookStrict }}
 # Maximum number of inbound peers
 max_num_inbound_peers = {{ .P2P.MaxNumInboundPeers }}
 
+# Rotate a silent inbound peer when ordinary inbound slots are full (0s disables).
+inbound_peer_idle_timeout = "{{ .P2P.InboundPeerIdleTimeout }}"
+
 # Maximum number of outbound peers to connect to, excluding persistent peers
 max_num_outbound_peers = {{ .P2P.MaxNumOutboundPeers }}
 
