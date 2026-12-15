@@ -808,6 +808,9 @@ func (sw *Switch) AddPrivatePeerIDs(ids []string) error {
 	}
 
 	sw.addrBook.AddPrivateIDs(validIDs)
+	if sw.idle != nil {
+		sw.idle.addPrivateIDs(validIDs)
+	}
 
 	return nil
 }

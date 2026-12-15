@@ -22,17 +22,29 @@ func (a *inboundActivity) lastMessage() time.Time {
 }
 
 type inboundRotation struct {
-	private map[ID]bool
 	mu      sync.Mutex
+	private map[ID]bool
 	until   map[ID]time.Time
 }
 
 func newInboundRotation(privateIDs string) *inboundRotation {
 	r := &inboundRotation{private: make(map[ID]bool), until: make(map[ID]time.Time)}
-	for _, id := range strings.Split(privateIDs, ",") {
+	r.addPrivateIDs(strings.Split(privateIDs, ","))
+	return r
+}
+
+func (r *inboundRotation) addPrivateIDs(ids []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, id := range ids {
 		r.private[ID(strings.TrimSpace(id))] = true
 	}
-	return r
+}
+
+func (r *inboundRotation) isPrivate(id ID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.private[id]
 }
 
 func (r *inboundRotation) cooling(id ID, now time.Time) bool {
@@ -53,7 +65,7 @@ func (r *inboundRotation) remember(id ID, now time.Time) {
 }
 
 func (sw *Switch) protectedInbound(p Peer) bool {
-	return p.IsPersistent() || sw.IsPeerUnconditional(p.ID()) || sw.idle.private[p.ID()] || sw.isPersistentPeerID(p.ID())
+	return p.IsPersistent() || sw.IsPeerUnconditional(p.ID()) || sw.idle.isPrivate(p.ID()) || sw.isPersistentPeerID(p.ID())
 }
 
 func (sw *Switch) rotateInboundRoutine() {
