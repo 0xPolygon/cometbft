@@ -2379,7 +2379,7 @@ func (cs *State) addVote(vote *types.Vote, peerID p2p.ID) (added bool, err error
 		}
 
 		// Gossip repeats each late precommit; AddVote drops the copies LastCommit already holds.
-		if cs.state.ConsensusParams.ABCI.VoteExtensionsEnabled(vote.Height) && !vote.BlockID.IsZero() && !cs.lastCommitHas(vote) {
+		if cs.state.ConsensusParams.ABCI.VoteExtensionsEnabled(vote.Height) && !vote.BlockID.IsZero() && !voteSetHas(cs.LastCommit, vote) {
 			if err := cs.verifyVoteExtension(vote, cs.LastValidators); err != nil {
 				return false, err
 			}
@@ -2394,7 +2394,7 @@ func (cs *State) addVote(vote *types.Vote, peerID p2p.ID) (added bool, err error
 			return added, err
 		}
 
-		cs.Logger.Debug("added vote to last precommits", "last_commit", cs.LastCommit.StringShort())
+		cs.Logger.Debug("added vote to last precommits", "last_commit", shortVoteSet{cs.LastCommit})
 		if err := cs.eventBus.PublishEventVote(types.EventDataVote{Vote: vote}); err != nil {
 			return added, err
 		}
@@ -2431,8 +2431,10 @@ func (cs *State) addVote(vote *types.Vote, peerID p2p.ID) (added bool, err error
 		}
 		// Verify VoteExtension if precommit and not nil
 		// https://github.com/tendermint/tendermint/issues/8487
+		// Gossip repeats each precommit; AddVote drops the copies the round already holds.
 		if vote.Type == cmtproto.PrecommitType && !vote.BlockID.IsZero() &&
-			!bytes.Equal(vote.ValidatorAddress, myAddr) { // Skip the VerifyVoteExtension call if the vote was issued by this validator.
+			!bytes.Equal(vote.ValidatorAddress, myAddr) && // Skip the VerifyVoteExtension call if the vote was issued by this validator.
+			!voteSetHas(cs.Votes.Precommits(vote.Round), vote) {
 
 			if err := cs.verifyVoteExtension(vote, cs.state.Validators); err != nil {
 				return false, err
@@ -2474,7 +2476,7 @@ func (cs *State) addVote(vote *types.Vote, peerID p2p.ID) (added bool, err error
 	switch vote.Type {
 	case cmtproto.PrevoteType:
 		prevotes := cs.Votes.Prevotes(vote.Round)
-		cs.Logger.Debug("added vote to prevote", "vote", vote, "prevotes", prevotes.StringShort())
+		cs.Logger.Debug("added vote to prevote", "vote", vote, "prevotes", shortVoteSet{prevotes})
 
 		// If +2/3 prevotes for a block or nil for *any* round:
 		if blockID, ok := prevotes.TwoThirdsMajority(); ok {
