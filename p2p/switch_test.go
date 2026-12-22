@@ -160,7 +160,7 @@ func TestSwitches(t *testing.T) {
 	}
 	s1.Broadcast(Envelope{ChannelID: byte(0x00), Message: ch0Msg})
 	s1.Broadcast(Envelope{ChannelID: byte(0x01), Message: ch1Msg})
-	s1.Broadcast(Envelope{ChannelID: byte(0x02), Message: ch2Msg})
+	s1.TryBroadcast(Envelope{ChannelID: byte(0x02), Message: ch2Msg})
 	assertMsgReceivedWithTimeout(t,
 		ch0Msg,
 		byte(0x00),
@@ -184,22 +184,25 @@ func assertMsgReceivedWithTimeout(
 	timeout time.Duration,
 ) {
 	ticker := time.NewTicker(checkPeriod)
+	defer ticker.Stop()
+	deadline := time.After(timeout)
 	for {
 		select {
 		case <-ticker.C:
 			msgs := reactor.getMsgs(channel)
+			if len(msgs) == 0 {
+				continue
+			}
 			expectedBytes, err := proto.Marshal(msgs[0].Contents)
 			require.NoError(t, err)
 			gotBytes, err := proto.Marshal(msg)
 			require.NoError(t, err)
-			if len(msgs) > 0 {
-				if !bytes.Equal(expectedBytes, gotBytes) {
-					t.Fatalf("Unexpected message bytes. Wanted: %X, Got: %X", msg, msgs[0].Counter)
-				}
-				return
+			if !bytes.Equal(expectedBytes, gotBytes) {
+				t.Fatalf("Unexpected message bytes. Wanted: %X, Got: %X", msg, msgs[0].Counter)
 			}
+			return
 
-		case <-time.After(timeout):
+		case <-deadline:
 			t.Fatalf("Expected to have received 1 message in channel #%v, got zero", channel)
 		}
 	}
@@ -1621,4 +1624,42 @@ func TestSwitchMsgBytesFilter(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return sw2.Peers().Size() == 0
 	}, 5*time.Second, 50*time.Millisecond)
+}
+
+// sendRecorder blocks on Send and records TrySend, so a broadcast that waits on
+// a full send queue is distinguishable from one that drops the message.
+type sendRecorder struct {
+	Peer
+	id      ID
+	blocked chan struct{}
+	tried   chan Envelope
+}
+
+func (p *sendRecorder) ID() ID                 { return p.id }
+func (p *sendRecorder) GetRemovalFailed() bool { return false }
+func (p *sendRecorder) Send(Envelope) bool     { <-p.blocked; return false }
+func (p *sendRecorder) TrySend(e Envelope) bool {
+	p.tried <- e
+	return false
+}
+
+func TestSwitchTryBroadcastDoesNotWaitForFullQueues(t *testing.T) {
+	sw := NewSwitch(cfg, nil)
+	blocked := make(chan struct{})
+	t.Cleanup(func() { close(blocked) })
+	tried := make(chan Envelope, 2)
+	for _, id := range []ID{"a", "b"} {
+		require.NoError(t, sw.peers.Add(&sendRecorder{id: id, blocked: blocked, tried: tried}))
+	}
+
+	e := Envelope{ChannelID: 0x01}
+	sw.TryBroadcast(e)
+	for i := 0; i < 2; i++ {
+		select {
+		case got := <-tried:
+			require.Equal(t, e.ChannelID, got.ChannelID)
+		case <-time.After(5 * time.Second):
+			t.Fatal("TryBroadcast did not try every peer")
+		}
+	}
 }
