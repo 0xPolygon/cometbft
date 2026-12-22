@@ -3,6 +3,7 @@ package consensus
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -215,6 +216,10 @@ type Handshaker struct {
 	genDoc       *types.GenesisDoc
 	logger       log.Logger
 
+	// appStateLoader supplies the genesis app state when genDoc was loaded
+	// without it.
+	appStateLoader func() (json.RawMessage, error)
+
 	nBlocks int // number of blocks applied to the state
 }
 
@@ -234,6 +239,23 @@ func NewHandshaker(stateStore sm.Store, state sm.State,
 
 func (h *Handshaker) SetLogger(l log.Logger) {
 	h.logger = l
+}
+
+// SetGenesisAppStateLoader sets where InitChain gets the genesis app state
+// from when the genesis doc has none.
+func (h *Handshaker) SetGenesisAppStateLoader(loader func() (json.RawMessage, error)) {
+	h.appStateLoader = loader
+}
+
+func (h *Handshaker) genesisAppState() (json.RawMessage, error) {
+	if len(h.genDoc.AppState) > 0 || h.appStateLoader == nil {
+		return h.genDoc.AppState, nil
+	}
+	appState, err := h.appStateLoader()
+	if err != nil {
+		return nil, fmt.Errorf("loading genesis app state: %w", err)
+	}
+	return appState, nil
 }
 
 // SetEventBus - sets the event bus for publishing block related events.
@@ -334,13 +356,17 @@ func (h *Handshaker) ReplayBlocksWithContext(
 		validatorSet := types.NewValidatorSet(validators)
 		nextVals := types.TM2PB.ValidatorUpdates(validatorSet)
 		pbparams := h.genDoc.ConsensusParams.ToProto()
+		appState, err := h.genesisAppState()
+		if err != nil {
+			return nil, err
+		}
 		req := &abci.RequestInitChain{
 			Time:            h.genDoc.GenesisTime,
 			ChainId:         h.genDoc.ChainID,
 			InitialHeight:   h.genDoc.InitialHeight,
 			ConsensusParams: &pbparams,
 			Validators:      nextVals,
-			AppStateBytes:   h.genDoc.AppState,
+			AppStateBytes:   appState,
 		}
 		res, err := proxyApp.Consensus().InitChain(context.TODO(), req)
 		if err != nil {
