@@ -16,6 +16,9 @@ import (
 	"github.com/cometbft/cometbft/state/txindex/null"
 )
 
+// blockEventsPrefix namespaces the block indexer inside the tx_index DB.
+var blockEventsPrefix = []byte("block_events")
+
 // IndexerFromConfig constructs a slice of indexer.EventSink using the provided
 // configuration.
 func IndexerFromConfig(cfg *config.Config, dbProvider config.DBProvider, chainID string) (
@@ -38,7 +41,7 @@ func IndexerFromConfigWithDisabledIndexers(cfg *config.Config, dbProvider config
 			return nil, nil, false, err
 		}
 
-		return kv.NewTxIndex(store, kv.WithCompaction(cfg.Storage.Compact, cfg.Storage.CompactionInterval)), blockidxkv.New(dbm.NewPrefixDB(store, []byte("block_events")), blockidxkv.WithCompaction(cfg.Storage.Compact, cfg.Storage.CompactionInterval)), false, nil
+		return kv.NewTxIndex(store, kv.WithCompaction(cfg.Storage.Compact, cfg.Storage.CompactionInterval)), blockidxkv.New(dbm.NewPrefixDB(store, blockEventsPrefix), blockidxkv.WithCompaction(cfg.Storage.Compact, cfg.Storage.CompactionInterval), blockidxkv.WithCompactionPrefix(store, blockEventsPrefix)), false, nil
 
 	case "psql":
 		conn := cfg.TxIndex.PsqlConn
