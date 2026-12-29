@@ -806,7 +806,17 @@ func (store dbStore) LoadValidators(height int64) (*types.ValidatorSet, error) {
 			return nil, err
 		}
 
-		vs.IncrementProposerPriority(cmtmath.SafeConvertInt32(height - lastStoredHeight)) // mutate
+		// Replay one increment per height, as updateState does on the live
+		// chain, so that rescaling and centering of priorities happen at every
+		// step rather than only once before all increments. A single bulk
+		// IncrementProposerPriority(height-lastStoredHeight) rescales the
+		// priorities only once, which diverges from the live chain when voting
+		// powers are uneven and produces wrong proposer priorities for
+		// reconstructed heights (e.g. on a state-synced node). See
+		// cometbft/cometbft#6226 (issue #6225).
+		for h := lastStoredHeight; h < height; h++ {
+			vs.IncrementProposerPriority(1) // mutate
+		}
 		vi2, err := vs.ToProto()
 		if err != nil {
 			return nil, err
